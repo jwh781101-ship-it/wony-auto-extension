@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
-const skip = new Set(['node_modules', '.git', 'tests', 'downloads']);
+const skip = new Set(['node_modules', '.git', 'tests', 'downloads', 'dist']);
 
 function walk(dir, acc = []) {
   for (const name of readdirSync(dir)) {

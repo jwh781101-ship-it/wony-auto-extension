@@ -1307,11 +1307,38 @@ chrome.runtime.onInstalled.addListener(async () => {
   await ensureAlarm();
   const settings = await getSettings();
   await setKey('settings', settings);
+  await recoverStaleRun();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   ensureAlarm().catch(() => {});
+  recoverStaleRun().catch(() => {});
 });
+
+/**
+ * 브라우저/서비스워커가 실행 도중 내려가면 완료 기록이 남지 않는다.
+ * 다시 시작했을 때 오래된 '실행 중' 표시가 남아 있으면 중단된 것으로 정리하고 기록한다.
+ */
+async function recoverStaleRun() {
+  const state = await getKey('runState', null);
+  if (!state || !state.startedAt) return;
+  const age = Date.now() - state.startedAt;
+  const limit = (7200 + 3600 + 600) * 1000; // 최대 작업 시간 + 여유
+  if (age < limit) return;
+  await pushLog({
+    id: 'r' + Date.now().toString(36),
+    at: iso(),
+    taskId: state.taskId || '',
+    taskName: state.taskName || '작업',
+    trigger: 'system',
+    status: 'error',
+    message: '브라우저나 확장이 다시 시작되어 실행이 중단되었습니다(결과 없음).',
+    durationSec: Math.round(age / 1000),
+    lines: ['[중단] 실행 중 브라우저 또는 확장이 종료되어 완료 신호를 받지 못했습니다.'],
+  });
+  await setKey('runState', null);
+  await chrome.action.setBadgeText({ text: '' }).catch(() => {});
+}
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   if (!downloadTaskName) {
