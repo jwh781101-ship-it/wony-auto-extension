@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>워니 오토 · 관리/설정</title>
+  <link rel="stylesheet" href="ui.css" />
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="side-brand">
+      <img src="icons/icon48.png" alt="" width="26" height="26" />
+      <div>
+        <strong>워니 오토</strong>
+        <div class="side-sub">WonyAutoExtension</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-item active" data-tab="tasks">🗂 작업</button>
+      <button class="nav-item" data-tab="logs">📜 실행 기록</button>
+      <button class="nav-item" data-tab="transfer">📥 가져오기·내보내기</button>
+      <button class="nav-item" data-tab="settings">⚙️ 설정</button>
+    </nav>
+
+    <div class="side-foot">
+      <div id="env-box" class="env"></div>
+      <div class="version" id="version-line">v1.0.0</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ============================== 작업 ============================== -->
+    <section class="tab active" id="tab-tasks">
+      <div class="page-head">
+        <div>
+          <h1>작업</h1>
+          <p class="page-sub">예약 시간에 지금 쓰는 브라우저 그대로 실행합니다. 새 창을 띄우지 않습니다.</p>
+        </div>
+        <div class="row">
+          <button id="new-task" class="btn btn-primary">+ 새 작업</button>
+        </div>
+      </div>
+
+      <div class="tasks-grid">
+        <div class="task-col card">
+          <ul id="tasks" class="task-items"></ul>
+          <p id="tasks-empty" class="empty hidden">작업이 없습니다. [+ 새 작업]을 누르세요.</p>
+        </div>
+
+        <div class="editor-col" id="editor">
+          <div id="editor-empty" class="card empty-editor">
+            <h3>작업을 선택하세요</h3>
+            <p class="muted">왼쪽에서 작업을 고르거나 [+ 새 작업]으로 새로 만드세요.</p>
+          </div>
+
+          <form id="editor-form" class="hidden" autocomplete="off">
+            <div class="card">
+              <div class="card-head">
+                <h2>기본 정보</h2>
+                <div class="row">
+                  <label class="check"><input type="checkbox" id="f-enabled" /> 사용</label>
+                </div>
+              </div>
+              <label class="field">
+                <span class="lbl">작업 이름</span>
+                <input type="text" id="f-name" maxlength="80" placeholder="예: 카카오 상담 자동백업" />
+              </label>
+              <label class="field">
+                <span class="lbl">설명(선택)</span>
+                <input type="text" id="f-note" maxlength="500" placeholder="예: 매일 아침 6시 상담 백업 → 엑셀 저장" />
+              </label>
+              <label class="field">
+                <span class="lbl">시작 URL</span>
+                <input type="url" id="f-startUrl" placeholder="https://business.kakao.com/space/…" />
+                <span class="help">이 주소의 탭이 이미 열려 있으면 그 탭에서 그대로 실행합니다(로그인 유지).</span>
+              </label>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>실행 방식</h2>
+              </div>
+              <div class="seg" role="tablist">
+                <button type="button" class="seg-btn active" data-mode="script">🧩 북마클릿 / JS 코드</button>
+                <button type="button" class="seg-btn" data-mode="steps">🎬 클릭·입력 단계 재생</button>
+              </div>
+
+              <div id="mode-script" class="mode-pane">
+                <label class="field">
+                  <span class="lbl">스크립트</span>
+                  <textarea id="f-script" rows="8" spellcheck="false" class="code" placeholder="javascript:(()=>{ … })();"></textarea>
+                  <span class="help">
+                    `javascript:` 접두사는 자동으로 지웁니다. 페이지 CSP 와 상관없이 실행되도록 주입합니다.
+                    토큰·주소가 들어 있는 코드는 공유하지 마세요.
+                  </span>
+                </label>
+                <div class="row">
+                  <label class="check"><input type="checkbox" id="f-mask-script" /> 코드 가리기</label>
+                  <span class="muted" id="script-length"></span>
+                </div>
+              </div>
+
+              <div id="mode-steps" class="mode-pane hidden">
+                <div class="row" style="margin-bottom:10px">
+                  <button type="button" id="record-btn" class="btn">🎬 녹화하기</button>
+                  <button type="button" id="record-stop-btn" class="btn btn-danger hidden">■ 녹화 중지</button>
+                  <span id="record-status" class="muted"></span>
+                </div>
+                <div class="steps-wrap">
+                  <table class="steps">
+                    <thead>
+                      <tr><th style="width:34px">#</th><th>동작</th><th>대상</th><th>값</th><th style="width:64px"></th></tr>
+                    </thead>
+                    <tbody id="steps-body"></tbody>
+                  </table>
+                  <p id="steps-empty" class="empty">단계가 없습니다. [🎬 녹화하기]를 누르고 브라우저에서 평소처럼 클릭·입력하세요.</p>
+                </div>
+                <p class="help" style="margin-top:8px">
+                  iframe(은행 로그인 창) 안의 클릭도 기록됩니다. 은행 인증은 아래 <b>로그인 대기</b>를 켜 두면
+                  직접 인증을 마칠 때까지 기다렸다가 이어서 실행합니다.
+                </p>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h2>세부 동작</h2></div>
+              <div class="grid2">
+                <label class="field">
+                  <span class="lbl">최대 실행 시간(초)</span>
+                  <input type="number" id="f-timeoutSeconds" min="10" max="7200" step="10" />
+                  <span class="help">이 시간이 지나면 '시간 초과'로 기록합니다.</span>
+                </label>
+                <label class="field">
+                  <span class="lbl">화면 안정화 대기(초)</span>
+                  <input type="number" id="f-settleSeconds" min="0" max="600" step="1" />
+                  <span class="help">페이지 로딩 후 실행 전에 기다리는 시간입니다.</span>
+                </label>
+              </div>
+              <label class="field">
+                <span class="lbl">마지막 확인 요소(선택)</span>
+                <input type="text" id="f-waitFor" class="mono" placeholder="#result .done" />
+                <span class="help">실행이 끝난 뒤 이 요소(CSS 선택자)가 보이면 성공으로 봅니다.</span>
+              </label>
+
+              <label class="check" style="margin:6px 0 10px">
+                <input type="checkbox" id="f-waitForLogin" /> 로그인 대기(은행·인증서)
+              </label>
+              <div id="login-panel" class="login-panel hidden">
+                <label class="field">
+                  <span class="lbl">로그인 페이지 주소(선택)</span>
+                  <input type="text" id="f-loginUrl" placeholder="https://…/login" />
+                </label>
+                <div class="grid2">
+                  <label class="field">
+                    <span class="lbl">로그인 완료 선택자(선택)</span>
+                    <input type="text" id="f-loginSelector" class="mono" placeholder="#gnb .user-name" />
+                  </label>
+                  <label class="field">
+                    <span class="lbl">대기 시간(분)</span>
+                    <input type="number" id="f-loginTimeoutMin" min="1" max="60" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="row" style="gap:18px">
+                <label class="check"><input type="checkbox" id="f-useActiveTab" /> 지금 보고 있는 탭에서 실행</label>
+                <label class="check"><input type="checkbox" id="f-background" /> 창을 띄우지 않고(백그라운드 탭)</label>
+                <label class="check"><input type="checkbox" id="f-closeAfterRun" /> 실행 후 탭 닫기</label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h2>예약</h2></div>
+              <div class="seg small" role="tablist">
+                <button type="button" class="seg-btn active" data-sched="manual">수동</button>
+                <button type="button" class="seg-btn" data-sched="daily">매일</button>
+                <button type="button" class="seg-btn" data-sched="weekly">매주</button>
+                <button type="button" class="seg-btn" data-sched="monthly">매월</button>
+              </div>
+              <div class="row" style="margin-top:12px">
+                <label class="field" style="width:140px;margin:0">
+                  <span class="lbl">시각</span>
+                  <input type="time" id="f-time" value="09:00" />
+                </label>
+                <div id="weekly-panel" class="days hidden">
+                  <span class="lbl">요일</span>
+                  <div class="row" id="day-boxes"></div>
+                </div>
+                <label class="field hidden" id="monthly-panel" style="width:120px;margin:0">
+                  <span class="lbl">일</span>
+                  <input type="number" id="f-day" min="1" max="31" value="1" />
+                </label>
+              </div>
+              <p class="help" style="margin-top:10px" id="schedule-hint">수동 실행만 합니다.</p>
+            </div>
+
+            <div class="card sticky-actions">
+              <div class="row">
+                <button type="submit" class="btn btn-primary">💾 저장</button>
+                <button type="button" id="run-btn" class="btn">▶ 지금 실행</button>
+                <button type="button" id="dup-btn" class="btn btn-ghost">복제</button>
+                <span class="grow"></span>
+                <span id="save-status" class="muted"></span>
+                <button type="button" id="delete-btn" class="btn btn-danger">삭제</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== 기록 ============================== -->
+    <section class="tab" id="tab-logs">
+      <div class="page-head">
+        <div>
+          <h1>실행 기록</h1>
+          <p class="page-sub">최근 실행 결과와 로그입니다. 실패 원인은 여기에서 확인하세요.</p>
+        </div>
+        <div class="row">
+          <button id="refresh-logs" class="btn">새로고침</button>
+          <button id="clear-logs" class="btn btn-danger">기록 지우기</button>
+        </div>
+      </div>
+      <div id="logs" class="logs"></div>
+      <p id="logs-empty" class="empty hidden">기록이 없습니다.</p>
+    </section>
+
+    <!-- ============================== 가져오기/내보내기 ============================== -->
+    <section class="tab" id="tab-transfer">
+      <div class="page-head">
+        <div>
+          <h1>가져오기 · 내보내기</h1>
+          <p class="page-sub">
+            기존 WonyAutoRunner(데스크톱판) 형식과 같습니다. <code>kakao-backup-preset.json</code> 같은 파일을 그대로 불러올 수 있습니다.
+          </p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>📥 가져오기</h2></div>
+        <div class="note-box">
+          이 파일에는 <b>GAS 주소·토큰 같은 비밀 값</b>이 들어 있을 수 있습니다. 카카오프로젝트·회사 사람에게 그대로 보내지 말고,
+          필요한 사람에게만 전달하세요.
+        </div>
+        <div class="row" style="margin-top:12px">
+          <input type="file" id="import-file" accept=".json,application/json" />
+          <button id="import-text-btn" class="btn">아래 내용 가져오기</button>
+        </div>
+        <label class="field" style="margin-top:12px">
+          <span class="lbl">JSON 내용(붙여넣기)</span>
+          <textarea id="import-text" rows="10" class="mono" placeholder='{ "tasks": [ … ] }'></textarea>
+        </label>
+        <div id="import-result" class="note-box info hidden"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>📤 내보내기</h2></div>
+        <div class="row">
+          <button id="export-btn" class="btn">JSON 만들기</button>
+          <button id="export-save" class="btn">파일로 저장</button>
+          <button id="export-copy" class="btn btn-ghost">복사</button>
+          <span id="export-count" class="muted"></span>
+        </div>
+        <label class="field" style="margin-top:12px">
+          <span class="lbl">내보낸 JSON</span>
+          <textarea id="export-text" rows="10" class="mono" readonly></textarea>
+        </label>
+      </div>
+    </section>
+
+    <!-- ============================== 설정 ============================== -->
+    <section class="tab" id="tab-settings">
+      <div class="page-head">
+        <div>
+          <h1>설정</h1>
+          <p class="page-sub">알림·예약 허용 시간·고급 실행 경로를 정합니다.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>알림 · 예약</h2></div>
+        <label class="check" style="margin-bottom:10px"><input type="checkbox" id="s-notify" /> 실행 결과를 알림으로 표시</label>
+        <label class="check" style="margin-bottom:10px"><input type="checkbox" id="s-closeTab" /> 실행 후 탭 자동 닫기(기본값)</label>
+        <div class="grid2">
+          <label class="field">
+            <span class="lbl">놓친 예약 허용 시간(분)</span>
+            <input type="number" id="s-grace" min="0" max="720" />
+            <span class="help">PC 가 꺼져 있다 켜졌을 때 이 시간 안이면 이어서 실행합니다.</span>
+          </label>
+          <label class="field">
+            <span class="lbl">보관할 기록 개수</span>
+            <input type="number" id="s-keep" min="20" max="5000" />
+          </label>
+        </div>
+        <button id="save-settings" class="btn btn-primary">설정 저장</button>
+        <span id="settings-status" class="muted"></span>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>고급 실행 경로(CSP 우회)</h2></div>
+        <div id="us-status" class="note-box"></div>
+        <div class="row" style="margin-top:10px">
+          <button id="open-ext-page" class="btn">확장 프로그램 설정 열기</button>
+          <button id="us-help" class="btn btn-ghost">켜는 방법 보기</button>
+        </div>
+        <div id="us-help-box" class="note-box info hidden">
+          <ol style="margin:6px 0 0 18px;padding:0">
+            <li><code>chrome://extensions</code> (엣지는 <code>edge://extensions</code>) 를 엽니다.</li>
+            <li>이 확장의 <b>세부정보</b>를 누릅니다.</li>
+            <li><b>Allow User Scripts</b> 토글을 켭니다. (Chrome 137 이하에서는 <b>개발자 모드</b>)</li>
+            <li>확장을 새로고침하거나 브라우저를 다시 시작합니다.</li>
+          </ol>
+          <p style="margin:8px 0 0">이 토글을 켜면 CSP(보안 정책)가 강한 페이지에서도 북마클릿이 동작합니다. 꺼져 있어도 일반 사이트에서는 실행됩니다.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>다운로드</h2></div>
+        <p class="muted" style="margin:0 0 8px">
+          실행 중 내려받는 파일(은행 엑셀 등)은 브라우저 다운로드 폴더의
+          <code>WonyAuto/{작업 이름}/</code> 에 저장됩니다.
+        </p>
+        <p class="muted" style="margin:0">브라우저 설정에서 “다운로드 전에 저장 위치 묻기”가 켜져 있으면 안내창이 뜹니다.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>진단</h2></div>
+        <p class="muted" id="diag" style="margin:0;white-space:pre-wrap"></p>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="options.js" type="module"></script>
+</body>
+</html>

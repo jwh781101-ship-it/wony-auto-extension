@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "WonyAutoExtension · 워니 오토",
+  "version": "1.0.0",
+  "description": "예약한 시간에 지금 쓰는 브라우저 그대로 북마클릿·클릭 시나리오를 실행합니다(카카오 상담 백업·은행 조회 등).",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "storage",
+    "alarms",
+    "scripting",
+    "tabs",
+    "downloads",
+    "notifications",
+    "userScripts"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "WonyAutoExtension",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_page": "options.html",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

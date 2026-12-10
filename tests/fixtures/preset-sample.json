@@ -1,0 +1,31 @@
+{
+  "app": "WonyAutoRunner",
+  "format": "wony-auto-runner/tasks",
+  "version": 1,
+  "exportedAt": "2026-12-10T16:55:00",
+  "note": "카카오 상담 자동백업 프리셋 (테스트용 사본 · 실제 토큰 아님)",
+  "tasks": [
+    {
+      "name": "카카오 상담 자동백업",
+      "note": "카카오 비즈니스 채널 상담 자동백업 · GAS 최신 Console 코드 실행 (테스트용 사본 · 토큰은 더미)",
+      "startUrl": "https://business.kakao.com/space/000000/channel/CHANNELKEY/chats",
+      "mode": "script",
+      "script": "javascript:(()=>{const TARGET='https://business.kakao.com/space/000000/channel/CHANNELKEY/chats',GAS_URL='https://script.google.com/macros/s/DUMMY_GAS_DEPLOYMENT_ID_FOR_TESTS/exec',TOKEN='DUMMY_TOKEN_0000000000000000000000000000000000000000000000000000000000000000',CB='__KAKAO_CONSOLE_CALLBACK__';try{if(location.hostname!=='business.kakao.com'||!location.pathname.includes('/chats')){alert('카카오채널 페이지가 새로 열리면 북마크를 다시 한 번 더 눌러주세요.');const w=window.open(TARGET,'_blank');if(!w)alert('새 탭을 열지 못했습니다. 브라우저의 팝업 차단 설정을 확인해주세요.');return}const OLD=document.getElementById('kakao_backup_progress_ui');if(OLD)OLD.remove();const BOX=document.createElement('div');BOX.id='kakao_backup_progress_ui';BOX.style.cssText='position:fixed;top:18px;right:18px;width:390px;max-height:70vh;z-index:2147483647;background:#fff;border:1px solid #bbb;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.25);font-family:Arial,sans-serif;color:#111;overflow:hidden';BOX.innerHTML='<div style=\"padding:14px 16px;border-bottom:1px solid #ddd;font-weight:700;font-size:16px\">카카오 상담 자동백업 <span id=\"kb_state\" style=\"float:right;font-size:13px;font-weight:400\">준비 중</span></div><div style=\"padding:12px 16px\"><div style=\"display:flex;justify-content:space-between;gap:12px;font-size:12px;color:#666;margin-bottom:8px\"><span id=\"kb_elapsed\">실행시간 0.0초</span><span id=\"kb_room\">채팅방 준비 중</span></div><div id=\"kb_latest\" style=\"font-size:14px;font-weight:700;margin-bottom:8px\">최신 Console 코드 확인 중...</div><div id=\"kb_logs\" style=\"height:260px;overflow:auto;background:#f7f7f7;border-radius:8px;padding:9px;font-size:12px;line-height:1.45;white-space:pre-wrap\"></div><div style=\"margin-top:10px;text-align:right\"><button id=\"kb_stop\" style=\"padding:7px 11px;margin-right:6px;cursor:pointer\">백업 중지</button><button id=\"kb_close\" style=\"padding:7px 11px;cursor:pointer\">닫기</button></div></div>';document.body.appendChild(BOX);const STATE=document.getElementById('kb_state'),LATEST=document.getElementById('kb_latest'),LOGS=document.getElementById('kb_logs'),ELAPSED=document.getElementById('kb_elapsed'),ROOM=document.getElementById('kb_room'),STOP=document.getElementById('kb_stop'),CLOSE=document.getElementById('kb_close');const finishStop=()=>{STOP.disabled=true;STOP.style.opacity='.42';STOP.style.cursor='default';STOP.style.pointerEvents='none'};const START=Date.now();let listCount=0;let timer=setInterval(()=>{ELAPSED.textContent='실행시간 '+((Date.now()-START)/1000).toFixed(1)+'초'},200);CLOSE.onclick=()=>BOX.remove();STOP.onclick=()=>{if(STOP.disabled)return;window._stop=true;STATE.textContent='중지 요청';LATEST.textContent='백업 중지를 요청했습니다.'};const line=v=>{if(v instanceof Error)return v.message;try{return typeof v==='string'?v:JSON.stringify(v)}catch(e){return String(v)}};const updateRoom=text=>{let m=text.match(/^▶️\\s*\\[(\\d+)\\/(\\d+)\\]/);if(m){ROOM.textContent='채팅방 '+m[1]+'/'+m[2];return}if(/^(⏩|🔄|🆕|⚠️%EF%B8%8F)\\s/.test(text)){listCount++;ROOM.textContent='채팅방 '+listCount+'번째'}};const add=(type,args)=>{const text=args.map(line).join(' ');updateRoom(text);const d=document.createElement('div');d.textContent=text;if(type==='error')d.style.fontWeight='700';LOGS.appendChild(d);LOGS.scrollTop=LOGS.scrollHeight;if(text.trim())LATEST.textContent=text.length>75?text.slice(0,75)+'…':text};const OLOG=console.log.bind(console),OWARN=console.warn.bind(console),OERR=console.error.bind(console);let hooked=false;const hook=()=>{if(hooked)return;hooked=true;console.log=(...a)=>{OLOG(...a);add('log',a)};console.warn=(...a)=>{OWARN(...a);add('warn',a)};console.error=(...a)=>{OERR(...a);add('error',a)}};const restore=()=>{if(!hooked)return;console.log=OLOG;console.warn=OWARN;console.error=OERR;hooked=false};STATE.textContent='코드 로딩';add('log',['GAS에서 최신 Console 코드를 불러오는 중...']);try{delete window[CB]}catch(e){}window[CB]=async d=>{try{if(!d||d.ok!==true)throw new Error(d&&d.error?d.error:'최신 콘솔 코드를 가져오지 못했습니다.');if(typeof d.code!=='string'||!d.code.trim())throw new Error('GAS가 반환한 콘솔 코드가 비어 있습니다.');STATE.textContent='백업 실행 중';add('log',['Console 최신 행:',d.row]);add('log',['코드길이:',d.code.length]);hook();const result=(0,eval)(d.code);if(result&&typeof result.then==='function')await result;const R=window._KAKAO_BACKUP_RESULT||{};if(R.status==='warning'){STATE.textContent='확인 필요';LATEST.textContent='⚠️%EF%B8%8F '+(R.message||'일부 항목 확인 필요')}else if(R.status==='error'){STATE.textContent='오류';LATEST.textContent='❌ '+(R.message||'실행 오류')}else if(R.status==='stopped'){STATE.textContent='중지됨';LATEST.textContent='🛑 '+(R.message||'사용자 중지')}else{STATE.textContent='완료';LATEST.textContent='✅ '+(R.message||'백업 작업이 종료되었습니다.')}finishStop()}catch(e){restore();finishStop();STATE.textContent='오류';LATEST.textContent='❌ '+(e.message||e);add('error',[e]);alert('카카오 백업 실행 실패: '+(e.message||e))}finally{restore();finishStop();clearInterval(timer);ELAPSED.textContent='실행시간 '+((Date.now()-START)/1000).toFixed(1)+'초';try{delete window[CB]}catch(e){}}};const s=document.createElement('script');s.src=GAS_URL+'?api=consoleScript&token='+encodeURIComponent(TOKEN)+'&callback='+encodeURIComponent(CB)+'&_='+Date.now();s.onerror=()=>{finishStop();STATE.textContent='오류';LATEST.textContent='❌ 최신 Console 코드를 불러오지 못했습니다.';add('error',['GAS consoleScript API 호출 실패']);clearInterval(timer)};(document.head||document.documentElement).appendChild(s)}catch(e){alert('통합 북마크 오류: '+(e.message||e))}})();",
+      "waitFor": "",
+      "timeoutSeconds": 1800,
+      "settleSeconds": 30,
+      "steps": [],
+      "windowMode": "visible",
+      "waitForLogin": false,
+      "loginUrl": "",
+      "loginSelector": "",
+      "loginTimeoutMin": 10,
+      "schedule": {
+        "type": "manual",
+        "time": "09:00"
+      },
+      "downloadDir": "",
+      "enabled": true
+    }
+  ]
+}

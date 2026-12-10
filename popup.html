@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <link rel="stylesheet" href="ui.css" />
+  <link rel="stylesheet" href="popup.css" />
+  <title>WonyAutoExtension</title>
+</head>
+<body class="popup">
+  <header class="pop-head">
+    <div class="brand">
+      <img src="icons/icon48.png" alt="" width="22" height="22" />
+      <span>워니 오토</span>
+    </div>
+    <span id="env-badge" class="badge badge-muted" title="고급 실행 경로 상태">점검 중</span>
+  </header>
+
+  <section id="running-card" class="card running hidden">
+    <div class="running-top">
+      <span class="dot-live"></span>
+      <strong id="running-name">실행 중</strong>
+      <span id="running-clock" class="muted">0초</span>
+    </div>
+    <div id="running-line" class="run-line">준비 중…</div>
+    <button id="stop-btn" class="btn btn-ghost small">중지</button>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>내 작업</h2>
+      <button id="open-options" class="link">관리·설정</button>
+    </div>
+    <ul id="task-list" class="task-list"></ul>
+    <p id="empty-hint" class="empty hidden">
+      아직 작업이 없습니다.<br />
+      <button id="empty-open" class="link">[관리·설정]에서 작업 만들기</button>
+    </p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>최근 실행</h2>
+      <button id="open-logs" class="link">전체 기록</button>
+    </div>
+    <div id="last-run" class="last-run muted">기록 없음</div>
+  </section>
+
+  <footer class="pop-foot">
+    <button id="import-shortcut" class="btn btn-ghost small">📥 프리셋 가져오기</button>
+    <button id="run-all-hint" class="btn btn-primary small hidden">▶ 지금 실행</button>
+  </footer>
+
+  <script src="popup.js" type="module"></script>
+</body>
+</html>
