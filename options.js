@@ -146,6 +146,7 @@ function readForm() {
   draft.useActiveTab = $('#f-useActiveTab').checked;
   draft.windowMode = $('#f-background').checked ? 'background' : 'visible';
   draft.closeAfterRun = $('#f-closeAfterRun').checked;
+  draft.keepCurrentPage = $('#f-keepCurrentPage').checked;
   const time = $('#f-time').value || '09:00';
   if (draft.schedule.type === 'weekly') {
     draft.schedule.days = $$('#day-boxes input:checked').map((i) => Number(i.value));
@@ -190,6 +191,7 @@ function fillForm() {
   $('#f-useActiveTab').checked = Boolean(draft.useActiveTab);
   $('#f-background').checked = draft.windowMode === 'background';
   $('#f-closeAfterRun').checked = Boolean(draft.closeAfterRun);
+  $('#f-keepCurrentPage').checked = Boolean(draft.keepCurrentPage);
   $('#login-panel').classList.toggle('hidden', !draft.waitForLogin);
 
   setMode(draft.mode === 'steps' ? 'steps' : 'script');

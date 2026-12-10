@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   buildExport,
   describeSchedule,
+  exportTask,
   normalizeSchedule,
   normalizeSteps,
   normalizeTask,
@@ -11,7 +12,7 @@ import {
   parseHHMM,
 } from '../lib/model.js';
 import { dueSlot, latestOccurrence, nextRun } from '../lib/schedule.js';
-import { isHttpUrl, looksLikeLoginPage, tabMatches } from '../lib/url.js';
+import { isHttpUrl, looksLikeLoginPage, registrableHost, sameSiteHost, tabMatches } from '../lib/url.js';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/preset-sample.json', import.meta.url), 'utf8'));
 
@@ -76,6 +77,13 @@ test('단계 정규화: 종류별 필드', () => {
 
 /* ---------------------------------------------------------------- import / export */
 
+test('작업 정규화: keepCurrentPage 기본값과 보존', () => {
+  assert.equal(normalizeTask({ name: 'A' }).keepCurrentPage, false, '기본값은 false');
+  assert.equal(normalizeTask({ name: 'A', keepCurrentPage: true }).keepCurrentPage, true);
+  assert.equal(normalizeTask({ name: 'A', keepCurrentPage: 'false' }).keepCurrentPage, true, '문자열도 boolean 으로');
+  assert.equal(normalizeTask({ name: 'A', keepCurrentPage: 0 }).keepCurrentPage, false);
+});
+
 test('가져오기: 카카오 프리셋(기존 앱 형식)을 그대로 읽는다', () => {
   const parsed = parseImport(JSON.stringify(fixture));
   assert.equal(parsed.tasks.length, 1);
@@ -120,6 +128,9 @@ test('내보내기: 기존 앱이 읽을 수 있는 형식을 유지한다', () 
   ]) {
     assert.ok(key in t, '누락된 키: ' + key);
   }
+  assert.equal(t.keepCurrentPage, false, '세션 유지 옵션도 내보내기에 포함');
+  const keepTask = normalizeTask({ ...task, keepCurrentPage: true });
+  assert.equal(exportTask(keepTask).keepCurrentPage, true);
   // 다시 가져와도 스크립트·예약이 그대로여야 한다(라운드트립)
   const back = parseImport(JSON.stringify(out)).tasks[0];
   assert.equal(back.script, task.script);
@@ -191,6 +202,48 @@ test('로그인 화면 판별', () => {
   assert.equal(looksLikeLoginPage('https://bank.example.com/login?x=1'), true);
   assert.equal(looksLikeLoginPage('https://bank.example.com/main'), false);
   assert.equal(looksLikeLoginPage('https://bank.example.com/main', '세션이 만료되었습니다. 다시 로그인'), true);
+});
+
+/* ---------------------------------------------------------------- sameSiteHost */
+
+test('등록 도메인: 일반 도메인·한국 2단계 TLD', () => {
+  assert.equal(registrableHost('https://obank.kbstar.com/quics?x=1'), 'kbstar.com');
+  assert.equal(registrableHost('https://kbstar.com'), 'kbstar.com');
+  assert.equal(registrableHost('https://www.kbstar.com/'), 'kbstar.com');
+  assert.equal(registrableHost('https://www.example.co.kr/a'), 'example.co.kr');
+  assert.equal(registrableHost('https://a.b.example.go.kr/'), 'example.go.kr');
+  assert.equal(registrableHost('https://shop.example.co.jp/'), 'example.co.jp');
+  assert.equal(registrableHost('https://www.example.ac.uk/'), 'example.ac.uk');
+  assert.equal(registrableHost('http://localhost:8080/x'), 'localhost');
+  assert.equal(registrableHost('http://127.0.0.1:8000/'), '127.0.0.1');
+  assert.equal(registrableHost(''), '');
+});
+
+test('sameSiteHost: 같은 사이트·다른 사이트 판별', () => {
+  const kbInquiry = 'https://obank.kbstar.com/quics?page=C021590&href=inquiry';
+  // 서브도메인이 달라도 같은 등록 도메인이면 같은 사이트
+  assert.equal(sameSiteHost('https://biz.kbstar.com', kbInquiry), true);
+  assert.equal(sameSiteHost('https://kbstar.com/main', kbInquiry), true);
+  assert.equal(sameSiteHost('https://OBANK.KBStar.com/other', kbInquiry), true, '대소문자 무시');
+  // origin 이 같으면 당연히 같은 사이트
+  assert.equal(sameSiteHost('https://obank.kbstar.com/다른경로', kbInquiry), true);
+  // 다른 사이트는 false
+  assert.equal(sameSiteHost('https://www.naver.com', kbInquiry), false);
+  assert.equal(sameSiteHost('https://kbstarkb.com/', kbInquiry), false);
+  assert.equal(sameSiteHost('https://a.co.kr/', 'https://b.co.kr/'), false, 'co.kr 은 등록 도메인이 아니므로 다른 사이트');
+  assert.equal(sameSiteHost('https://a.example.co.kr/', 'https://b.example.co.kr/'), true, '같은 등록 도메인(example.co.kr)의 서브도메인');
+  assert.equal(sameSiteHost('https://a.example.co.kr/', 'https://example.co.kr/'), true);
+  // IP·localhost 는 포트까지 같아야 같은 사이트
+  assert.equal(sameSiteHost('http://127.0.0.1:8000/x', 'http://127.0.0.1:8000/y'), true);
+  assert.equal(sameSiteHost('http://127.0.0.1:8000/x', 'http://127.0.0.1:9000/y'), false);
+  assert.equal(sameSiteHost('http://localhost:3000/a', 'http://localhost:3000/b'), true);
+  assert.equal(sameSiteHost('http://localhost:3000/a', 'http://localhost:8080/b'), false);
+  assert.equal(sameSiteHost('http://localhost:3000/a', 'http://127.0.0.1:3000/b'), false);
+  // http/https 가 아니거나 잘못된 주소는 항상 false
+  assert.equal(sameSiteHost('chrome://extensions', kbInquiry), false);
+  assert.equal(sameSiteHost('about:blank', kbInquiry), false);
+  assert.equal(sameSiteHost('', kbInquiry), false);
+  assert.equal(sameSiteHost(kbInquiry, 'not a url'), false);
 });
 
 /* ---------------------------------------------------------------- downloads */

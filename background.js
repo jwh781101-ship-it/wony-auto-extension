@@ -17,7 +17,7 @@ import {
   toInt,
 } from './lib/model.js';
 import { dueSlot, nextRun } from './lib/schedule.js';
-import { isHttpUrl, tabMatches } from './lib/url.js';
+import { isHttpUrl, sameSiteHost, tabMatches } from './lib/url.js';
 import { downloadPath } from './lib/downloads.js';
 
 const TICK_ALARM = 'wat:tick';
@@ -634,25 +634,39 @@ function isLikelyLoginUrl(url, loginUrl) {
 
 async function ensureTab(task) {
   const activate = task.windowMode !== 'background';
+  const keep = Boolean(task.keepCurrentPage);
+
+  const focusTab = async (tab) => {
+    if (activate) {
+      await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    }
+  };
 
   if (task.useActiveTab) {
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (active && active.id) {
-      if (!tabMatches(active.url || '', task.startUrl)) {
+      if (keep) {
+        // 세션 유지 모드: 지금 보고 있는 http(s) 탭을 주소 이동 없이 그대로 쓴다.
+        if (isHttpUrl(active.url || '')) {
+          return { tabId: active.id, created: false, reused: true, navigated: false, url: active.url || '' };
+        }
+      } else if (!tabMatches(active.url || '', task.startUrl)) {
         await chrome.tabs.update(active.id, { url: task.startUrl });
+        return { tabId: active.id, created: false, reused: true, navigated: true, url: task.startUrl };
+      } else {
+        return { tabId: active.id, created: false, reused: true, navigated: false, url: active.url || '' };
       }
-      return { tabId: active.id, created: false, reused: true };
     }
   }
 
   const tabs = await chrome.tabs.query({});
-  const match = tabs.find((t) => t.id && tabMatches(t.url || '', task.startUrl));
+  const match = keep
+    ? pickSameSiteTab(tabs, task.startUrl)
+    : tabs.find((t) => t.id && tabMatches(t.url || '', task.startUrl));
   if (match) {
-    if (activate) {
-      await chrome.windows.update(match.windowId, { focused: true }).catch(() => {});
-      await chrome.tabs.update(match.id, { active: true }).catch(() => {});
-    }
-    return { tabId: match.id, created: false, reused: true };
+    await focusTab(match);
+    return { tabId: match.id, created: false, reused: true, navigated: false, url: match.url || '' };
   }
 
   const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
@@ -661,24 +675,43 @@ async function ensureTab(task) {
     active: activate,
     ...(win && win.id ? { windowId: win.id } : {}),
   });
-  return { tabId: tab.id, created: true, reused: false };
+  return { tabId: tab.id, created: true, reused: false, navigated: true, url: task.startUrl };
 }
 
-async function waitForTabLoad(tabId, expectUrl, timeoutMs = 60000) {
+/**
+ * 세션 유지 모드에서 쓸 탭 고르기: 같은 사이트(등록 도메인) 탭 중
+ * 활성 탭 → 마지막으로 쓴 탭 순으로 고른다. 주소는 바꾸지 않는다.
+ */
+function pickSameSiteTab(tabs, startUrl) {
+  const candidates = (tabs || []).filter((t) => t.id && isHttpUrl(t.url || '') && sameSiteHost(t.url, startUrl));
+  if (!candidates.length) return null;
+  const active = candidates.find((t) => t.active);
+  if (active) return active;
+  return candidates.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+}
+
+async function waitForTabLoad(tabId, expectUrl, timeoutMs = 60000, { keepUrl = false } = {}) {
   const start = Date.now();
   let nudged = false;
+  if (keepUrl) {
+    // 세션 유지: 주소를 옮기지 않은 기존 탭은 이미 열려 있으면 바로 인정한다.
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    if (now && now.status === 'complete' && isHttpUrl(now.url || '')) return now;
+  }
   while (Date.now() - start < timeoutMs) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab) throw new Error('탭이 닫혔습니다');
     const url = tab.url || '';
     // 탭이 about:blank 에 머무르면(생성 직후 이동이 누락된 경우) 주소를 한 번 다시 지정한다.
-    if (!nudged && expectUrl && (!url || url === 'about:blank') && Date.now() - start > 4000) {
+    if (!keepUrl && !nudged && expectUrl && (!url || url === 'about:blank') && Date.now() - start > 4000) {
       nudged = true;
       await chrome.tabs.update(tabId, { url: expectUrl }).catch(() => {});
     }
     const loaded = tab.status === 'complete' && Boolean(url) && url !== 'about:blank' && !url.startsWith('chrome://');
     // 같은 주소로 이동하면 그대로 진행, 로그인 등으로 리다이렉트되면 절반 시간 뒤부터 인정한다.
-    if (loaded && (!expectUrl || tabMatches(url, expectUrl) || Date.now() - start > timeoutMs / 2)) return tab;
+    // keepUrl 이면 주소가 시작 주소와 달라도(같은 사이트의 다른 경로 탭) 그대로 인정한다.
+    const urlOk = keepUrl ? isHttpUrl(url) : (!expectUrl || tabMatches(url, expectUrl) || Date.now() - start > timeoutMs / 2);
+    if (loaded && urlOk) return tab;
     await sleep(400);
   }
   const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -762,7 +795,7 @@ function describeStep(step) {
   return (map[step.type] || step.type) + (step.selector || step.url || step.ms || '');
 }
 
-async function runStepsMode(task, tabId, log) {
+async function runStepsMode(task, tabId, log, { skipInitialGoto = false } = {}) {
   const steps = Array.isArray(task.steps) ? task.steps : [];
   if (!steps.length) throw new Error('재생할 단계가 없습니다');
   const deadline = Date.now() + Math.max(10, task.timeoutSeconds) * 1000;
@@ -779,6 +812,11 @@ async function runStepsMode(task, tabId, log) {
       continue;
     }
     if (step.type === 'goto' && step.url) {
+      if (skipInitialGoto && i === 0) {
+        // 세션 유지: 첫 이동을 실행하면 로그아웃될 수 있어 현재 화면에서 바로 시작한다.
+        log('↷ ' + label + ' — 세션 유지 모드라 건너뜁니다 (지금 열린 화면에서 시작)');
+        continue;
+      }
       log(label);
       await chrome.tabs.update(tabId, { url: step.url });
       await waitForTabLoad(tabId, step.url, 45000);
@@ -861,6 +899,7 @@ async function executeTask(task, trigger) {
   let message = '';
   let tabId = null;
   let created = false;
+  let keptPage = false;
 
   try {
     if (!isHttpUrl(task.startUrl)) throw new Error('시작 URL이 http/https 주소가 아닙니다: ' + (task.startUrl || '(비어 있음)'));
@@ -868,10 +907,14 @@ async function executeTask(task, trigger) {
     const tab = await ensureTab(task);
     tabId = tab.tabId;
     created = tab.created;
-    log(tab.created ? `새 탭에서 시작합니다: ${task.startUrl}` : `이미 열린 탭에서 실행합니다: ${task.startUrl}`);
+    // 같은 탭을 주소 이동 없이 그대로 쓰는 경우(세션 유지)
+    keptPage = Boolean(task.keepCurrentPage) && !tab.created && tab.navigated === false;
+    if (tab.created) log(`새 탭에서 시작합니다: ${task.startUrl}`);
+    else if (keptPage) log(`이미 열린 탭을 주소 이동 없이 그대로 사용합니다: ${tab.url || task.startUrl}`);
+    else log(`이미 열린 탭에서 실행합니다: ${task.startUrl}`);
 
-    await waitForTabLoad(tabId, task.startUrl, 60000);
-    log('페이지 로딩 완료');
+    await waitForTabLoad(tabId, task.startUrl, 60000, { keepUrl: keptPage });
+    log(keptPage ? '페이지가 열려 있는 상태 그대로 이어갑니다' : '페이지 로딩 완료');
 
     if (task.settleSeconds > 0) {
       log(`화면이 안정될 때까지 ${task.settleSeconds}초 기다립니다`);
@@ -893,12 +936,22 @@ async function executeTask(task, trigger) {
         throw Object.assign(new Error(message), { final: true });
       }
       log('로그인 확인 완료 (' + login.how + ')');
+      if (task.keepCurrentPage) {
+        // 세션 유지: 로그인 후 시작 주소로 다시 이동시키지 않고 지금 화면에서 이어간다.
+        const now = await chrome.tabs.get(tabId).catch(() => null);
+        const nowUrl = (now && now.url) || '';
+        if (nowUrl && isHttpUrl(nowUrl) && !tabMatches(nowUrl, task.startUrl)) {
+          log('세션 유지 모드 — 시작 주소로 다시 이동하지 않고 지금 로그인된 화면에서 이어갑니다: ' + nowUrl);
+        } else {
+          log('세션 유지 모드 — 지금 화면에서 그대로 이어갑니다');
+        }
+      }
     }
 
     let result;
     if (task.mode === 'steps') {
       if (!task.steps.length) throw new Error('실행 방식이 "단계 재생"인데 단계가 없습니다. [🎬 녹화하기]로 먼저 기록하세요.');
-      result = await runStepsMode(task, tabId, log);
+      result = await runStepsMode(task, tabId, log, { skipInitialGoto: keptPage });
     } else {
       result = await runScriptMode(task, tabId, log);
     }
@@ -922,7 +975,9 @@ async function executeTask(task, trigger) {
     log('중단: ' + err);
   } finally {
     const closeAfter = task.closeAfterRun || (await getSettings()).closeTabAfterRun;
-    if (tabId && closeAfter && (created || task.useActiveTab || task.closeAfterRun)) {
+    // 세션 유지로 빌려 쓴 탭은 작업에서 '실행 후 탭 닫기'를 켜 두었을 때만 닫는다.
+    const mayClose = keptPage ? Boolean(task.closeAfterRun) : (created || task.useActiveTab || task.closeAfterRun);
+    if (tabId && closeAfter && mayClose) {
       await sleep(1200);
       await chrome.tabs.remove(tabId).catch(() => {});
       log('탭을 닫았습니다');
