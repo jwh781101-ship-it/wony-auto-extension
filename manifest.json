@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WonyAutoExtension · 워니 오토",
-  "version": "1.1.0",
-  "description": "예약한 시간에 지금 쓰는 브라우저 그대로 북마클릿·클릭 시나리오를 실행합니다(카카오 상담 백업·은행 조회 등).",
+  "version": "2.0.0",
+  "description": "예약한 시간에 지금 쓰는 브라우저 그대로 북마크·클릭 시나리오를 실행하고, PC 프로그램(WonyAutoRunner)과 연결해 은행 조회·엑셀 저장까지 자동화합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
     "storage",
@@ -11,7 +11,9 @@
     "tabs",
     "downloads",
     "notifications",
-    "userScripts"
+    "userScripts",
+    "bookmarks",
+    "offscreen"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {

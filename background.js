@@ -19,9 +19,20 @@ import {
 import { dueSlot, nextRun } from './lib/schedule.js';
 import { isHttpUrl, sameSiteHost, tabMatches } from './lib/url.js';
 import { downloadPath } from './lib/downloads.js';
+import {
+  bookmarkletCode,
+  flattenBookmarks,
+  flattenSearchResults,
+  pickBookmark,
+  searchBookmarks,
+} from './lib/bookmarks.js';
+import { bridgeBase, makeResult, normalizeBridge, validateCommand } from './lib/bridge.js';
 
 const TICK_ALARM = 'wat:tick';
+const BRIDGE_ALARM = 'wat:bridge';
 const REC_SCRIPT_ID = 'wat-recorder';
+const OFFSCREEN_URL = 'offscreen.html';
+const BRIDGE_DEFAULT_PORT = 17891;
 
 const store = chrome.storage.local;
 
@@ -29,6 +40,8 @@ let running = null;          // {taskId, taskName, trigger, startedAt}
 let stopRequested = false;
 let lastActivity = Date.now();
 let downloadTaskName = '';   // 다운로드 하위 폴더 제안용
+let bridgeJob = null;        // {id, lines} — PC 프로그램이 보낸 명령 실행 중
+let downloadWatch = null;    // {pending:Set, files:[]} — 명령 실행 중 내려받은 파일
 
 /* ------------------------------------------------------------------ storage */
 
@@ -54,7 +67,11 @@ async function saveTasks(tasks) {
 
 async function getSettings() {
   const raw = await getKey('settings', {});
-  return { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+  const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+  const bridge = normalizeBridge(merged);
+  merged.bridgeEnabled = bridge.enabled;
+  merged.bridgePort = bridge.port;
+  return merged;
 }
 
 async function getLogs() {
@@ -643,6 +660,14 @@ async function ensureTab(task) {
     }
   };
 
+  // 세션 유지 + 시작 주소 없음(PC 프로그램이 지금 보고 있는 화면에서 실행): 활성 탭을 그대로 쓴다.
+  if (keep && !isHttpUrl(task.startUrl)) {
+    const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (current && current.id && isHttpUrl(current.url || '')) {
+      return { tabId: current.id, created: false, reused: true, navigated: false, url: current.url || '' };
+    }
+  }
+
   if (task.useActiveTab) {
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (active && active.id) {
@@ -830,6 +855,21 @@ async function runStepsMode(task, tabId, log, { skipInitialGoto = false } = {}) 
       log('✔ ' + label);
       continue;
     }
+    if (step.type === 'run_bookmark') {
+      log(label);
+      const outcome = await runBookmark({
+        title: step.title,
+        url: step.url,
+        waitDoneMs: step.waitDoneMs,
+        taskName: task.name,
+      }, log);
+      if (outcome.status === 'error' || outcome.status === 'stopped') {
+        throw new Error(label + ' — ' + (outcome.message || '북마크를 실행하지 못했습니다'));
+      }
+      if (outcome.status === 'warning') log('⚠ ' + label + ' · ' + (outcome.message || ''));
+      else log('✔ ' + label + ' · ' + (outcome.message || ''));
+      continue;
+    }
     if (step.type === 'screenshot') {
       log('(스크린샷 단계는 브라우저 확장에서 지원하지 않아 건너뜁니다)');
       continue;
@@ -893,6 +933,7 @@ async function executeTask(task, trigger) {
     lines.push(`[${hhmmss()}] ${msg}`);
     lastActivity = Date.now();
     broadcast({ type: 'wat:runProgress', taskId: task.id, line: `[${hhmmss()}] ${msg}` }).catch(() => {});
+    if (bridgeJob) bridgeLog(msg);
   };
   const startedAt = Date.now();
   let status = 'error';
@@ -902,7 +943,10 @@ async function executeTask(task, trigger) {
   let keptPage = false;
 
   try {
-    if (!isHttpUrl(task.startUrl)) throw new Error('시작 URL이 http/https 주소가 아닙니다: ' + (task.startUrl || '(비어 있음)'));
+    const blankOk = Boolean(task.useActiveTab || (task.keepCurrentPage && !task.startUrl));
+    if (!isHttpUrl(task.startUrl) && !blankOk) {
+      throw new Error('시작 URL이 http/https 주소가 아닙니다: ' + (task.startUrl || '(비어 있음)'));
+    }
 
     const tab = await ensureTab(task);
     tabId = tab.tabId;
@@ -1069,6 +1113,10 @@ async function ensureAlarm() {
   if (!alarm) {
     chrome.alarms.create(TICK_ALARM, { delayInMinutes: 0.2, periodInMinutes: 1 });
   }
+  const bridgeAlarm = await chrome.alarms.get(BRIDGE_ALARM);
+  if (!bridgeAlarm) {
+    chrome.alarms.create(BRIDGE_ALARM, { delayInMinutes: 0.5, periodInMinutes: 1 });
+  }
 }
 
 async function tick() {
@@ -1183,6 +1231,366 @@ async function addRecordedStep(step) {
   return { ok: true, count: steps.length };
 }
 
+/* ------------------------------------------------------------------ 북마크 */
+
+async function allBookmarks() {
+  try {
+    const tree = await chrome.bookmarks.getTree();
+    return flattenBookmarks(tree);
+  } catch {
+    return [];
+  }
+}
+
+/** 이름(또는 id)으로 북마크를 찾는다. 이름이 겹치면 북마클릿을 먼저 고른다. */
+async function findBookmark({ title, id } = {}) {
+  if (id) {
+    try {
+      const nodes = await chrome.bookmarks.get(String(id));
+      const list = flattenSearchResults(nodes);
+      if (list.length) return list[0];
+    } catch {
+      /* id 로 못 찾으면 이름으로 계속 */
+    }
+  }
+  let list = [];
+  try {
+    const nodes = await chrome.bookmarks.search({ title: String(title || '') });
+    list = flattenSearchResults(nodes);
+  } catch {
+    list = [];
+  }
+  if (!list.length) list = await allBookmarks();
+  return pickBookmark(list, title);
+}
+
+/** 이미 열려 있는 탭을 찾는다. sameSite=true 면 같은 사이트(등록 도메인) 탭까지 찾는다. */
+async function findTabForUrl(url, sameSite = false) {
+  const tabs = await chrome.tabs.query({});
+  const pool = (tabs || []).filter(
+    (t) => t.id && isHttpUrl(t.url || '') && (sameSite ? sameSiteHost(t.url, url) : tabMatches(t.url || '', url)),
+  );
+  if (!pool.length) return null;
+  const exact = pool.find((t) => tabMatches(t.url || '', url));
+  if (exact) return exact;
+  return pool.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+}
+
+/** 현재 쓰는 브라우저 창에서 주소를 연다. 새 창·새 프로필을 쓰지 않는다. */
+async function openUrlInCurrentBrowser(url, { reuse = true, newTab = true, sameSite = false } = {}) {
+  if (!isHttpUrl(url)) throw new Error('http/https 주소가 아닙니다: ' + (url || '(비어 있음)'));
+  if (reuse) {
+    const existing = await findTabForUrl(url, sameSite);
+    if (existing) {
+      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+      await chrome.tabs.update(existing.id, { active: true }).catch(() => {});
+      return { tabId: existing.id, url: existing.url || url, reused: true, navigated: false };
+    }
+  }
+  if (!newTab) {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (active && active.id) {
+      await chrome.tabs.update(active.id, { url });
+      await waitForTabLoad(active.id, url, 60000);
+      return { tabId: active.id, url, reused: false, navigated: true };
+    }
+  }
+  const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+  const tab = await chrome.tabs.create({ url, active: true, ...(win && win.id ? { windowId: win.id } : {}) });
+  await waitForTabLoad(tab.id, url, 60000).catch(() => {});
+  return { tabId: tab.id, url, reused: false, navigated: true };
+}
+
+/**
+ * 북마크를 찾아 실행한다.
+ * - 북마클릿(javascript:): 지금 로그인된 탭에서 CSP 우회 경로로 실행
+ * - 일반 주소: 현재 창의 같은 탭 재사용 또는 새 탭으로 이동
+ */
+async function runBookmark({ title, id, url, waitDoneMs = 0, taskName = '' } = {}, log = () => {}) {
+  const bookmark = await findBookmark({ title, id });
+  if (!bookmark) throw new Error('북마크를 찾지 못했습니다: ' + (title || id || '(이름 없음)'));
+  log(`북마크 선택: ${bookmark.title} · ${bookmark.bookmarklet ? '북마클릿' : bookmark.url}`);
+
+  if (!bookmark.bookmarklet) {
+    const opened = await openUrlInCurrentBrowser(bookmark.url, { reuse: true, newTab: true });    return {
+      status: 'success',
+      message: '북마크 페이지를 열었습니다: ' + bookmark.title,
+      url: opened.url,
+      data: { tabId: opened.tabId, title: bookmark.title, bookmarkId: bookmark.id },
+    };
+  }
+
+  let tabId = null;
+  if (url) {
+    const opened = await openUrlInCurrentBrowser(url, { reuse: true, newTab: true });
+    tabId = opened.tabId;
+  } else {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (active && active.id && isHttpUrl(active.url || '')) tabId = active.id;
+  }
+  if (!tabId) throw new Error('북마클릿을 실행할 페이지 탭이 없습니다. 작업에 페이지 주소를 넣어 주세요.');
+
+  const before = await chrome.tabs.get(tabId).catch(() => null);
+  const src = '(' + pagePrelude.toString() + ')();\n;' + bookmarkletCode(bookmark.url);
+  const injected = await injectCode(tabId, src);
+  log(`북마클릿을 실행했습니다 (${injected.method})`);
+
+  const waitMs = Math.max(0, Number(waitDoneMs) || 0);
+  if (!waitMs) {
+    return {
+      status: 'success',
+      message: '북마클릿을 실행했습니다: ' + bookmark.title,
+      url: (before && before.url) || '',
+      data: { method: injected.method, bookmarkId: bookmark.id },
+    };
+  }
+  const deadline = Date.now() + Math.min(900000, waitMs);
+  let state = null;
+  while (Date.now() < deadline) {
+    if (stopRequested) return { status: 'stopped', message: '사용자가 중지했습니다' };
+    await sleep(1000);
+    state = await readState(tabId, injected.world).catch(() => null);
+    const mapped = mapStatus(state);
+    if (mapped) return { ...mapped, url: (state && state.url) || '', data: { method: injected.method, bookmarkId: bookmark.id } };
+  }
+  return {
+    status: 'warning',
+    message: '북마클릿을 실행했지만 완료 신호를 확인하지 못했습니다. 화면을 확인해 주세요.',
+    url: (state && state.url) || '',
+    data: { method: injected.method, bookmarkId: bookmark.id },
+  };
+}
+
+/* ------------------------------------------------------------------ PC 프로그램 브리지
+ * PC(WonyAutoRunner.exe)가 127.0.0.1:<포트> 에 띄우는 로컬 서버를 오프스크린 문서가 폴링한다.
+ * 여기서는 명령을 실제로 실행하고 결과만 돌려준다(HTTP 는 offscreen.js 담당).
+ */
+
+async function hasOffscreen() {
+  try {
+    if (!chrome.offscreen || typeof chrome.offscreen.hasDocument !== 'function') return false;
+    return await chrome.offscreen.hasDocument();
+  } catch {
+    return false;
+  }
+}
+
+/** 브리지가 켜져 있으면 오프스크린 폴링 문서를 띄운다. */
+async function ensureOffscreen() {
+  if (!chrome.offscreen || typeof chrome.offscreen.createDocument !== 'function') return false;
+  const settings = await getSettings();
+  if (!settings.bridgeEnabled) {
+    await closeOffscreen();
+    return false;
+  }
+  if (await hasOffscreen()) return true;
+  try {
+    await chrome.offscreen.createDocument({
+      url: OFFSCREEN_URL,
+      reasons: ['BLOBS'],
+      justification: 'PC 프로그램(WonyAutoRunner)과 127.0.0.1 로컬 브리지로 통신해 브라우저 작업을 실행합니다.',
+    });
+    return true;
+  } catch (error) {
+    const message = String((error && error.message) || error);
+    if (/single offscreen|already/i.test(message) && (await hasOffscreen())) return true;
+    await setKey('bridgeState', { ...(await getKey('bridgeState', {})), lastError: message, at: iso() });
+    return false;
+  }
+}
+
+async function closeOffscreen() {
+  if (!(await hasOffscreen())) return;
+  try {
+    await chrome.offscreen.closeDocument();
+  } catch {
+    /* noop */
+  }
+}
+
+async function bridgeStatus() {
+  const settings = await getSettings();
+  const state = await getKey('bridgeState', {});
+  return {
+    enabled: settings.bridgeEnabled,
+    port: settings.bridgePort,
+    address: bridgeBase(settings.bridgePort),
+    offscreen: await hasOffscreen(),
+    extensionId: chrome.runtime.id,
+    version: chrome.runtime.getManifest().version,
+    extensionConnected: Boolean(state && state.connectedAt),
+    connectedAt: (state && state.connectedAt) || '',
+    lastCommandAt: (state && state.lastCommandAt) || '',
+    lastError: (state && state.lastError) || '',
+    lastResult: (state && state.lastResult) || '',
+  };
+}
+
+function bridgeLog(line) {
+  if (!bridgeJob) return;
+  bridgeJob.lines.push(`[${hhmmss()}] ${line}`);
+  if (bridgeJob.lines.length >= 8) flushBridgeLog();
+}
+
+async function flushBridgeLog(force = false) {
+  if (!bridgeJob) return;
+  if (!force && !bridgeJob.lines.length) return;
+  const lines = bridgeJob.lines.splice(0, bridgeJob.lines.length);
+  if (!lines.length) return;
+  try {
+    await chrome.runtime.sendMessage({ type: 'wat:bridgeLog', id: bridgeJob.id, lines });
+  } catch {
+    /* 오프스크린이 없으면 무시 */
+  }
+}
+
+function waitDownloads(timeoutMs) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = () => {
+      const watch = downloadWatch;
+      if (!watch || !watch.pending.size || Date.now() - started >= timeoutMs) {
+        // 파일명을 읽어 오는 시간을 조금 준다.
+        setTimeout(resolve, watch && watch.pending.size ? 600 : 250);
+        return;
+      }
+      setTimeout(tick, 300);
+    };
+    tick();
+  });
+}
+
+/** PC 프로그램이 보낸 브라우저 명령 한 건을 실행한다. */
+async function runBridgeCommand(command) {
+  const checked = validateCommand(command);
+  if (!checked.ok) return makeResult(command && command.id, { status: 'error', message: checked.error });
+  const params = (command && command.params) || {};
+  bridgeJob = { id: String(command.id), lines: [] };
+  downloadWatch = { pending: new Set(), files: [] };
+  downloadTaskName = safeName(params.taskName || 'PC 자동화');
+  const startedAt = Date.now();
+  try {
+    let outcome;
+    if (checked.action === 'ping') {
+      outcome = {
+        status: 'success',
+        message: '확장이 연결되어 있습니다',
+        data: { version: chrome.runtime.getManifest().version, id: chrome.runtime.id },
+      };
+    } else if (checked.action === 'get_status') {
+      outcome = {
+        status: 'success',
+        data: {
+          running: running ? { ...running } : null,
+          bridge: await bridgeStatus(),
+        },
+      };
+    } else if (checked.action === 'list_bookmarks') {
+      const list = await allBookmarks();
+      outcome = {
+        status: 'success',
+        data: { items: searchBookmarks(list, params.query || '', Number(params.limit) || 50) },
+      };
+    } else if (checked.action === 'open_url_current_browser') {
+      const opened = await openUrlInCurrentBrowser(params.url, {
+        reuse: params.reuseTab !== false,
+        newTab: params.newTab !== false,
+        sameSite: params.sameSite === true || params.keepCurrentPage === true,
+      });
+      outcome = {
+        status: 'success',
+        message: opened.reused ? '이미 열린 탭을 사용합니다' : '현재 브라우저 창에서 열었습니다',
+        url: opened.url,
+        data: opened,
+      };
+    } else if (checked.action === 'run_bookmark') {
+      outcome = await runBookmark(
+        {
+          title: params.title,
+          id: params.id,
+          url: params.url,
+          waitDoneMs: params.waitDoneMs,
+          taskName: params.taskName,
+        },
+        (line) => bridgeLog(line),
+      );
+    } else if (checked.action === 'run_web_steps') {
+      const task = normalizeTask(
+        {
+          id: 'bridge-' + Date.now().toString(36),
+          name: params.taskName || 'PC 자동화 (브라우저 단계)',
+          mode: 'steps',
+          startUrl: params.startUrl || '',
+          steps: params.steps,
+          keepCurrentPage: params.keepCurrentPage !== false,
+          waitForLogin: Boolean(params.waitForLogin),
+          loginTimeoutMin: params.loginTimeoutMin || 10,
+          loginUrl: params.loginUrl || '',
+          loginSelector: params.loginSelector || '',
+          windowMode: 'visible',
+          useActiveTab: Boolean(params.useActiveTab),
+          closeAfterRun: false,
+          timeoutSeconds: params.timeoutSeconds || 600,
+          settleSeconds: 0,
+        },
+        { keepId: true },
+      );
+      const result = await executeTask(task, 'bridge');
+      outcome = {
+        status: result.status,
+        message: result.message,
+        data: { durationSec: result.durationSec, taskName: task.name },
+      };
+    } else if (checked.action === 'wait_for_login') {
+      const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      let tabId = null;
+      if (params.url) {
+        const opened = await openUrlInCurrentBrowser(params.url, { reuse: true, newTab: true });
+        tabId = opened.tabId;
+      } else if (active && active.id && isHttpUrl(active.url || '')) {
+        tabId = active.id;
+      }
+      if (!tabId) throw new Error('로그인을 기다릴 페이지 탭이 없습니다. 작업에서 주소를 열거나 브라우저에서 사이트를 열어 두세요.');
+      const timeoutMin = toInt(params.timeoutMin ?? 10, 10, 1, 60);
+      const task = normalizeTask({
+        name: '로그인 대기',
+        startUrl: params.url || '',
+        loginUrl: params.loginUrl || '',
+        loginSelector: params.selector || '',
+        loginTimeoutMin: timeoutMin,
+        keepCurrentPage: true,
+      });
+      const outcomeLogin = await waitForLogin(tabId, task, (line) => bridgeLog(line), Date.now() + timeoutMin * 60000 + 60000);
+      if (outcomeLogin.cancel) outcome = { status: 'stopped', message: '로그인 대기를 취소했습니다' };
+      else if (!outcomeLogin.ok) outcome = { status: 'error', message: `로그인 대기 시간 초과(${timeoutMin}분)` };
+      else outcome = { status: 'success', message: '로그인 확인 완료 (' + outcomeLogin.how + ')' };
+    } else {
+      outcome = { status: 'error', message: '지원하지 않는 명령입니다: ' + checked.action };
+    }
+
+    await flushBridgeLog(true);
+    const waitMs = toInt(params.waitDownloadsMs ?? 8000, 8000, 0, 30000);
+    if (downloadWatch && downloadWatch.pending.size && waitMs) await waitDownloads(waitMs);
+    const downloads = downloadWatch ? [...downloadWatch.files] : [];
+    const result = makeResult(command.id, { ...outcome, downloads });
+    await setKey('bridgeState', {
+      ...(await getKey('bridgeState', {})),
+      lastCommandAt: iso(),
+      lastResult: `${checked.action} · ${result.status} · ${Date.now() - startedAt}ms`,
+    });
+    return result;
+  } catch (error) {
+    await flushBridgeLog(true);
+    const message = String((error && error.message) || error);
+    await setKey('bridgeState', { ...(await getKey('bridgeState', {})), lastCommandAt: iso(), lastError: message });
+    return makeResult(command.id, { status: 'error', message });
+  } finally {
+    bridgeJob = null;
+    downloadWatch = null;
+    downloadTaskName = '';
+  }
+}
+
 /* ------------------------------------------------------------------ 메시지 */
 
 async function getState() {
@@ -1223,6 +1631,7 @@ async function getState() {
       chromeVersion: Number((navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1] || 0),
       id: chrome.runtime.id,
       version: chrome.runtime.getManifest().version,
+      bridge: await bridgeStatus(),
     },
   };
 }
@@ -1281,7 +1690,13 @@ async function handleMessage(msg, sender) {
     settings.keepLogs = toInt(settings.keepLogs, 500, 20, 5000);
     settings.notify = Boolean(settings.notify);
     settings.closeTabAfterRun = Boolean(settings.closeTabAfterRun);
+    const bridge = normalizeBridge(settings);
+    settings.bridgeEnabled = bridge.enabled;
+    settings.bridgePort = bridge.port;
     await setKey('settings', settings);
+    // 브리지를 꺼다/켜면 오프스크린 문서도 함께 정리한다.
+    if (settings.bridgeEnabled) ensureOffscreen().catch(() => {});
+    else closeOffscreen().catch(() => {});
     return { ok: true, settings };
   }
 
@@ -1342,6 +1757,49 @@ async function handleMessage(msg, sender) {
 
   if (type === 'wat:ping') return { ok: true, time: Date.now() };
 
+  if (type === 'wat:listBookmarks') {
+    const list = await allBookmarks();
+    return { ok: true, items: list, total: list.length };
+  }
+
+  if (type === 'wat:runBookmarkNow') {
+    if (running) return { ok: false, error: '이미 작업이 실행 중입니다: ' + running.taskName };
+    try {
+      const outcome = await runBookmark(
+        { title: msg.title, id: msg.id, url: msg.url, waitDoneMs: msg.waitDoneMs },
+        (line) => broadcast({ type: 'wat:runProgress', taskId: '', line }),
+      );
+      return { ok: outcome.status !== 'error', ...outcome };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
+  }
+
+  if (type === 'wat:bridgeCommand') return { ok: true, result: await runBridgeCommand(msg.command) };
+  if (type === 'wat:bridgeStatus') return { ok: true, bridge: await bridgeStatus() };
+  if (type === 'wat:bridgeSettings') {
+    const settings = await getSettings();
+    return {
+      ok: true,
+      settings: { bridgeEnabled: settings.bridgeEnabled, bridgePort: settings.bridgePort },
+      id: chrome.runtime.id,
+      version: chrome.runtime.getManifest().version,
+    };
+  }
+  if (type === 'wat:bridgeState') {
+    const patch = msg.patch && typeof msg.patch === 'object' ? msg.patch : {};
+    try {
+      await setKey('bridgeState', { ...(await getKey('bridgeState', {})), ...patch });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
+  }
+  if (type === 'wat:bridgeEnsure') {
+    const ok = await ensureOffscreen();
+    return { ok, bridge: await bridgeStatus() };
+  }
+
   return { ok: false, error: '알 수 없는 요청: ' + type };
 }
 
@@ -1356,6 +1814,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === TICK_ALARM) tick().catch(() => {});
+  if (alarm.name === BRIDGE_ALARM) ensureOffscreen().catch(() => {});
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -1363,11 +1822,49 @@ chrome.runtime.onInstalled.addListener(async () => {
   const settings = await getSettings();
   await setKey('settings', settings);
   await recoverStaleRun();
+  await ensureOffscreen().catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
   ensureAlarm().catch(() => {});
   recoverStaleRun().catch(() => {});
+  ensureOffscreen().catch(() => {});
+});
+
+// 오프스크린 문서가 살아 있는 동안 서비스워커도 깨어 있도록(긴 작업 대비) 포트를 받아 둔다.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'wat:bridge-keepalive') return;
+  port.onMessage.addListener(() => {
+    lastActivity = Date.now();
+    try {
+      port.postMessage({ ok: true });
+    } catch {
+      /* noop */
+    }
+  });
+});
+
+// 명령 실행 중 내려받은 파일을 모아 결과에 담는다.
+chrome.downloads.onCreated.addListener((item) => {
+  if (!downloadWatch || !item || item.id === undefined) return;
+  downloadWatch.pending.add(item.id);
+});
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!downloadWatch || !delta || !delta.state) return;
+  if (delta.state.current === 'complete') {
+    downloadWatch.pending.delete(delta.id);
+    try {
+      chrome.downloads.search({ id: delta.id }, (items) => {
+        const file = (items || [])[0];
+        if (file && file.filename && downloadWatch) downloadWatch.files.push(file.filename);
+      });
+    } catch {
+      /* noop */
+    }
+  } else if (delta.state.current === 'interrupted') {
+    downloadWatch.pending.delete(delta.id);
+  }
 });
 
 /**

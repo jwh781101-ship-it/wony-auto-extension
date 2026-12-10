@@ -39,6 +39,20 @@
 
   <section class="card">
     <div class="card-head">
+      <h2>북마크 실행</h2>
+      <button id="reload-bookmarks" class="link">새로고침</button>
+    </div>
+    <div class="bookmark-row">
+      <input id="bm-title" list="bm-options" placeholder="북마크 이름 검색" autocomplete="off" />
+      <datalist id="bm-options"></datalist>
+      <button id="bm-run" class="btn btn-primary small">▶ 실행</button>
+    </div>
+    <p class="muted bookmark-hint">북마클릿이면 지금 보고 있는 탭에서, 일반 주소면 그 페이지를 엽니다.</p>
+    <div id="bm-status" class="muted bookmark-status"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
       <h2>최근 실행</h2>
       <button id="open-logs" class="link">전체 기록</button>
     </div>

@@ -10,7 +10,7 @@ VERSION="$(python3 -c "import json;print(json.load(open('manifest.json'))['versi
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/$NAME"
 
-cp manifest.json background.js popup.html popup.js popup.css options.html options.js options.css ui.css README.md "$OUT_DIR/$NAME/"
+cp manifest.json background.js popup.html popup.js popup.css options.html options.js options.css ui.css offscreen.html offscreen.js README.md "$OUT_DIR/$NAME/"
 cp -r lib content icons "$OUT_DIR/$NAME/"
 
 find "$OUT_DIR/$NAME" -name '.DS_Store' -delete

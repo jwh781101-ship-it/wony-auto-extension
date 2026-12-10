@@ -1,4 +1,10 @@
 import { describeSchedule, normalizeSchedule, statusLabel, WEEKDAYS } from './lib/model.js';
+import { flattenBookmarks, searchBookmarks } from './lib/bookmarks.js';
+
+const STEP_NAMES = {
+  goto: '이동', click: '클릭', fill: '입력', press: '키', select: '선택', wait: '대기',
+  waitFor: '기다리기', scroll: '스크롤', screenshot: '캡처', wait_for_login: '로그인 대기', run_bookmark: '북마크',
+};
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -7,6 +13,7 @@ let state = { tasks: [], settings: {}, logs: [], env: {}, recording: null };
 let selectedId = null;
 let draft = null;
 let masked = false;
+let bookmarks = [];
 
 /* ------------------------------------------------------------------ utils */
 
@@ -82,7 +89,8 @@ function renderEnv() {
   const us = env.userScripts
     ? '✅ 고급 실행 준비됨'
     : '⚪ 기본 실행 모드';
-  box.textContent = us;
+  const bridge = env.bridge || {};
+  box.textContent = `${us} · PC 연결 ${bridge.enabled === false ? '꺼짐' : bridge.extensionConnected ? '연결됨' : '대기'}`;
   $('#version-line').textContent = `v${env.version || '1.0.0'} · Chrome ${env.chromeVersion || '?'}`;
   const usBox = $('#us-status');
   if (usBox) {
@@ -220,12 +228,16 @@ function renderSteps() {
   $('#steps-empty').classList.toggle('hidden', steps.length > 0);
   steps.forEach((step, index) => {
     const tr = el('tr');
+    if (step.enabled === false) tr.classList.add('off');
     tr.append(el('td', { textContent: String(index + 1) }));
     const typeCell = el('td');
-    typeCell.append(el('span', { className: 'step-type', textContent: step.type }));
+    typeCell.append(el('span', { className: 'step-type', textContent: STEP_NAMES[step.type] || step.type }));
     tr.append(typeCell);
-    tr.append(el('td', { className: 'sel', textContent: step.description || step.selector || step.url || '' }));
-    tr.append(el('td', { className: 'sel', textContent: step.secret ? '••••••' : (step.value || step.key || (step.ms ? step.ms + 'ms' : '')) }));
+    const target = step.type === 'run_bookmark' ? (step.title || '') : (step.description || step.selector || step.url || '');
+    tr.append(el('td', { className: 'sel', textContent: target }));
+    let valueText = step.secret ? '••••••' : (step.value || step.key || (step.ms ? step.ms + 'ms' : ''));
+    if (step.type === 'run_bookmark') valueText = step.url || (step.waitDoneMs ? '완료 대기 ' + step.waitDoneMs + 'ms' : '');
+    tr.append(el('td', { className: 'sel', textContent: valueText }));
     const actions = el('td');
     const wrap = el('div', { className: 'step-actions' });
     const up = el('button', { type: 'button', className: 'btn tiny', textContent: '↑', title: '위로' });
@@ -251,6 +263,64 @@ function moveStep(index, dir) {
   [draft.steps[index], draft.steps[next]] = [draft.steps[next], draft.steps[index]];
   renderSteps();
 }
+
+/* ------------------------------------------------------------------ 북마크 단계 */
+
+async function loadBookmarks() {
+  try {
+    const tree = await chrome.bookmarks.getTree();
+    bookmarks = flattenBookmarks(tree);
+  } catch {
+    bookmarks = [];
+  }
+  const datalist = $('#bookmark-options');
+  if (datalist) {
+    datalist.innerHTML = '';
+    for (const bm of bookmarks.slice(0, 500)) {
+      const option = document.createElement('option');
+      option.value = bm.title || bm.url;
+      option.label = `${bm.bookmarklet ? '북마클릿' : '페이지'} · ${bm.url.slice(0, 80)}`;
+      datalist.append(option);
+    }
+  }
+  return bookmarks;
+}
+
+$('#add-step-btn').addEventListener('click', async () => {
+  if (!draft) return alert('작업을 먼저 선택해 주세요.');
+  const type = $('#add-step-type').value;
+  const title = $('#add-step-title').value.trim();
+  const target = $('#add-step-target').value.trim();
+  const value = $('#add-step-value').value.trim();
+  const step = { type };
+  if (type === 'run_bookmark') {
+    if (!title) return alert('북마크 이름을 입력해 주세요. 북마크 목록은 입력란을 누르면 보입니다.');
+    const found = searchBookmarks(bookmarks, title, 1)[0];
+    step.title = title;
+    step.url = /^https?:\/\//i.test(target) ? target : '';
+    step.waitDoneMs = 0;
+    step.description = `북마크 실행: ${found ? found.title : title}`;
+  } else if (type === 'goto') {
+    if (!target) return alert('이동할 주소를 넣어 주세요.');
+    step.url = target.startsWith('http') ? target : 'https://' + target;
+  } else if (type === 'click' || type === 'waitFor') {
+    if (!target) return alert('CSS 선택자를 넣어 주세요.');
+    step.selector = target;
+    if (type === 'waitFor') step.timeoutMs = 20000;
+  } else if (type === 'fill') {
+    if (!target) return alert('CSS 선택자를 넣어 주세요.');
+    step.selector = target;
+    step.value = value;
+  } else if (type === 'wait') {
+    step.ms = Number(value) || 2000;
+  }
+  draft.steps = draft.steps || [];
+  draft.steps.push(step);
+  $('#add-step-title').value = '';
+  $('#add-step-target').value = '';
+  $('#add-step-value').value = '';
+  renderSteps();
+});
 
 function fillSchedule(schedule) {
   const s = normalizeSchedule(schedule);
@@ -504,8 +574,56 @@ function fillSettings() {
   $('#s-closeTab').checked = Boolean(s.closeTabAfterRun);
   $('#s-grace').value = s.graceMinutes ?? 15;
   $('#s-keep').value = s.keepLogs ?? 500;
+  $('#s-bridge').checked = s.bridgeEnabled !== false;
+  $('#s-bridge-port').value = s.bridgePort ?? 17891;
+  renderBridgeStatus();
   renderEnv();
 }
+
+async function renderBridgeStatus() {
+  const box = $('#bridge-status');
+  if (!box) return;
+  const enabled = $('#s-bridge').checked;
+  const port = Number($('#s-bridge-port').value) || 17891;
+  if (!enabled) {
+    box.textContent = '꺼짐 · PC 프로그램 명령을 받지 않습니다';
+    box.className = 'muted';
+    return;
+  }
+  const res = await send({ type: 'wat:bridgeStatus' });
+  const bridge = (res && res.bridge) || {};
+  if (bridge.extensionConnected) {
+    box.textContent = `연결됨 · 127.0.0.1:${bridge.port || port}` + (bridge.lastCommandAt ? ' · 최근 명령 ' + fmtWhen(bridge.lastCommandAt) : '');
+    box.className = 'bridge-ok';
+  } else {
+    const note = bridge.lastError ? ` · ${String(bridge.lastError).slice(0, 80)}` : '';
+    box.textContent = `대기 중 · 127.0.0.1:${bridge.port || port} 에 PC 프로그램이 켜지면 연결됩니다${note}`;
+    box.className = 'muted';
+  }
+}
+
+$('#bridge-check').addEventListener('click', async () => {
+  const box = $('#bridge-status');
+  const port = Number($('#s-bridge-port').value) || 17891;
+  box.textContent = '확인 중…';
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/bridge/ping`, { cache: 'no-store' });
+    const data = await res.json();
+    if (data && data.ok) {
+      box.textContent = `PC 프로그램 연결됨 · ${data.app || 'WonyAutoRunner'} v${data.version || '?'} · 확장 ${data.extensionConnected ? '연결됨' : '대기'}`;
+      box.className = 'bridge-ok';
+    } else {
+      box.textContent = 'PC 프로그램이 응답했지만 연결 정보가 없습니다.';
+      box.className = 'muted';
+    }
+  } catch (error) {
+    box.textContent = `PC 프로그램에 연결하지 못했습니다 · WonyAutoRunner.exe 가 실행 중인지, 포트(${port})가 같은지 확인하세요.`;
+    box.className = 'bad';
+  }
+});
+
+$('#s-bridge').addEventListener('change', () => renderBridgeStatus());
+$('#s-bridge-port').addEventListener('change', () => renderBridgeStatus());
 
 $('#save-settings').addEventListener('click', async () => {
   const res = await send({
@@ -515,6 +633,8 @@ $('#save-settings').addEventListener('click', async () => {
       closeTabAfterRun: $('#s-closeTab').checked,
       graceMinutes: Number($('#s-grace').value) || 15,
       keepLogs: Number($('#s-keep').value) || 500,
+      bridgeEnabled: $('#s-bridge').checked,
+      bridgePort: Number($('#s-bridge-port').value) || 17891,
     },
   });
   if (res && res.ok) {
@@ -560,6 +680,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 (async function boot() {
   await loadState();
+  await loadBookmarks();
   const hash = (location.hash || '').replace('#', '');
   if (hash === 'import') showTab('transfer');
   else if (['tasks', 'logs', 'transfer', 'settings'].includes(hash)) showTab(hash);
@@ -567,4 +688,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (rec && rec.active && rec.taskId) selectTask(rec.taskId, { force: true });
   setRecordingUi(rec);
   fillSettings();
+  setInterval(() => {
+    if (document.querySelector('#tab-settings.active')) renderBridgeStatus();
+  }, 5000);
 })();

@@ -63,13 +63,25 @@ if (manifest.manifest_version !== 3) {
   failed += 1;
   console.log('✘ manifest_version 은 3 이어야 합니다');
 }
-for (const name of ['background.js', 'popup.html', 'options.html', 'icons/icon128.png', 'content/recorder.js']) {
+for (const name of ['background.js', 'popup.html', 'options.html', 'offscreen.html', 'offscreen.js', 'icons/icon128.png', 'content/recorder.js']) {
   try {
     statSync(join(root, name));
   } catch {
     failed += 1;
     console.log('✘ 필수 파일 없음:', name);
   }
+}
+
+// v2: 북마크·오프스크린 권한과 브리지 스크립트
+for (const permission of ['bookmarks', 'offscreen']) {
+  if (!Array.isArray(manifest.permissions) || !manifest.permissions.includes(permission)) {
+    failed += 1;
+    console.log('✘ manifest 권한 누락:', permission);
+  }
+}
+if (String(manifest.version) !== JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version) {
+  failed += 1;
+  console.log('✘ manifest.json 과 package.json 의 version 이 다릅니다');
 }
 
 // HTML 이 참조하는 스크립트/스타일이 실제로 있는지

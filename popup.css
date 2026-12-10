@@ -127,3 +127,12 @@ body.popup {
   padding: 0 2px 2px;
 }
 .pop-foot .btn { flex: 1; }
+
+/* v2: 북마크 실행 */
+.bookmark-row { display: flex; gap: 6px; align-items: center; }
+.bookmark-row input {
+  flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid #d1d5db;
+  border-radius: 8px; font: inherit; font-size: 13px;
+}
+.bookmark-hint { margin: 6px 0 0; font-size: 11.5px; }
+.bookmark-status { margin-top: 4px; font-size: 12px; min-height: 16px; }

@@ -256,3 +256,161 @@ test('다운로드 저장 경로: WonyAuto/작업이름/원본파일명', async 
   assert.equal(safeSegment('a/b:c*d?e"f<g>h|i'), 'a_b_c_d_e_f_g_h_i');
   assert.equal(baseName(''), 'download');
 });
+
+/* ---------------------------------------------------------------- v2: 북마크 */
+
+import {
+  bookmarkletCode,
+  describeBookmark,
+  flattenBookmarks,
+  flattenSearchResults,
+  isBookmarklet,
+  pickBookmark,
+  searchBookmarks,
+} from '../lib/bookmarks.js';
+import {
+  BRIDGE_DEFAULT_PORT,
+  backoffDelay,
+  bridgeBase,
+  makeResult,
+  normalizeBridge,
+  validateCommand,
+} from '../lib/bridge.js';
+
+const bookmarkTree = [
+  {
+    id: '0',
+    title: '',
+    children: [
+      {
+        id: '1',
+        title: '북마크 바',
+        children: [
+          { id: '10', title: '카카오 상담 백업', url: 'javascript:(()=>{window._KAKAO_BACKUP_RESULT={status:"success"}})()', dateAdded: 100 },
+          { id: '11', title: '국민은행', url: 'https://obank.kbstar.com/quics', dateAdded: 300 },
+          { id: '12', title: '카카오 상담 백업(옛)', url: 'https://business.kakao.com/space/1', dateAdded: 200 },
+        ],
+      },
+      {
+        id: '2',
+        title: '은행',
+        children: [{ id: '20', title: '거래내역 조회', url: 'https://obank.kbstar.com/inquiry', dateAdded: 50 }],
+      },
+    ],
+  },
+];
+
+test('북마크 트리 평탄화: 폴더 경로·북마클릿 표시', () => {
+  const list = flattenBookmarks(bookmarkTree);
+  assert.equal(list.length, 4);
+  assert.equal(list[0].folder, '북마크 바');
+  assert.equal(list[3].folder, '은행');
+  // 중첩 폴더는 경로로 이어진다(루트는 경로에 넣지 않는다).
+  const nested = flattenBookmarks([{ id: '0', title: '', children: [{ id: '1', title: 'A', children: [{ id: '2', title: 'B', children: [{ id: '3', title: 'x', url: 'https://x.com' }] }] }] }]);
+  assert.equal(nested[0].folder, 'A/B');
+  assert.equal(list[0].bookmarklet, true);
+  assert.equal(list[1].bookmarklet, false);
+  assert.equal(flattenBookmarks(null).length, 0);
+});
+
+test('북마크 이름으로 고르기: 정확한 이름 우선, 북마클릿 우선', () => {
+  const list = flattenBookmarks(bookmarkTree);
+  assert.equal(pickBookmark(list, '카카오 상담 백업').id, '10');
+  assert.equal(pickBookmark(list, '카카오 상담').id, '10', '앞부분 일치도 찾는다');
+  assert.equal(pickBookmark(list, '국민은행').id, '11');
+  assert.equal(pickBookmark(list, '거래내역').id, '20');
+  assert.equal(pickBookmark(list, '없는 북마크'), null);
+  assert.equal(pickBookmark(list, '  '), null);
+  assert.equal(pickBookmark([], 'x'), null);
+});
+
+test('북마크 검색 · 표시 문구 · 코드 추출', () => {
+  const list = flattenBookmarks(bookmarkTree);
+  assert.equal(searchBookmarks(list, '은행', 10).length, 1);
+  assert.equal(searchBookmarks(list, 'kbstar', 10).length, 2);
+  assert.equal(searchBookmarks(list, '', 2).length, 2, 'limit 적용');
+  assert.equal(isBookmarklet(' JavaScript:alert(1)'), true);
+  assert.equal(isBookmarklet('https://a.com'), false);
+  assert.equal(bookmarkletCode('javascript:alert(1)'), 'alert(1)');
+  assert.equal(describeBookmark(list[0]).startsWith('북마클릿'), true);
+});
+
+test('북마클릿 단계 정규화: 이름·주소·완료 대기', () => {
+  const [step] = normalizeSteps([
+    { type: 'run_bookmark', title: '  카카오 상담 백업 ', url: 'https://business.kakao.com/x', waitDoneMs: 45000 },
+  ]);
+  assert.equal(step.type, 'run_bookmark');
+  assert.equal(step.title, '카카오 상담 백업');
+  assert.equal(step.url, 'https://business.kakao.com/x');
+  assert.equal(step.waitDoneMs, 45000);
+  const [minimal] = normalizeSteps([{ type: 'run_bookmark', bookmarkTitle: '은행' }]);
+  assert.equal(minimal.title, '은행');
+  assert.equal(minimal.waitDoneMs, 0);
+  assert.equal(normalizeSteps([{ type: 'run_bookmark' }])[0].title, '');
+});
+
+test('북마클릿 단계도 기존 앱 형식으로 내보내진다', () => {
+  const task = normalizeTask({
+    name: '북마크 실행',
+    startUrl: 'https://business.kakao.com',
+    mode: 'steps',
+    steps: [{ type: 'run_bookmark', title: '카카오 상담 백업', waitDoneMs: 30000 }],
+  });
+  const out = exportTask(task);
+  assert.equal(out.steps[0].type, 'run_bookmark');
+  assert.equal(out.steps[0].title, '카카오 상담 백업');
+  assert.equal(out.steps[0].waitDoneMs, 30000);
+  const back = parseImport(JSON.stringify(buildExport([task]))).tasks[0];
+  assert.equal(back.steps[0].title, '카카오 상담 백업');
+});
+
+/* ---------------------------------------------------------------- v2: 브리지 */
+
+test('브리지 설정 정규화: 기본값·포트 범위', () => {
+  assert.deepEqual(normalizeBridge({}), { enabled: true, port: BRIDGE_DEFAULT_PORT });
+  assert.deepEqual(normalizeBridge({ bridgeEnabled: false, bridgePort: 19000 }), { enabled: false, port: 19000 });
+  assert.deepEqual(normalizeBridge({ enabled: false }), { enabled: false, port: BRIDGE_DEFAULT_PORT });
+  assert.equal(normalizeBridge({ bridgePort: 80 }).port, BRIDGE_DEFAULT_PORT, '낮은 포트는 기본값');
+  assert.equal(normalizeBridge({ bridgePort: 99999 }).port, BRIDGE_DEFAULT_PORT);
+  assert.equal(normalizeBridge({ bridgePort: '18777' }).port, 18777);
+  assert.equal(bridgeBase(17891), 'http://127.0.0.1:17891');
+  assert.equal(bridgeBase(''), 'http://127.0.0.1:17891');
+});
+
+test('브리지 명령 검증: 아는 명령·필수 값', () => {
+  assert.equal(validateCommand({ id: 'c1', action: 'ping' }).ok, true);
+  assert.equal(validateCommand(null).ok, false);
+  assert.equal(validateCommand({ id: 'c1', action: 'hack' }).ok, false);
+  assert.equal(validateCommand({ action: 'ping' }).ok, false, 'id 필요');
+  assert.equal(validateCommand({ id: 'c1', action: 'open_url_current_browser', params: { url: 'https://a.com' } }).ok, true);
+  assert.equal(validateCommand({ id: 'c1', action: 'open_url_current_browser', params: { url: 'javascript:1' } }).ok, false);
+  assert.equal(validateCommand({ id: 'c1', action: 'run_bookmark', params: {} }).ok, false);
+  assert.equal(validateCommand({ id: 'c1', action: 'run_bookmark', params: { title: '카카오' } }).ok, true);
+  assert.equal(validateCommand({ id: 'c1', action: 'run_web_steps', params: { steps: [] } }).ok, false);
+  assert.equal(validateCommand({ id: 'c1', action: 'run_web_steps', params: { steps: [{ type: 'click' }] } }).ok, true);
+});
+
+test('브리지 결과 모양 · 재시도 간격', () => {
+  const ok = makeResult('c1', { status: 'success', message: '완료', downloads: ['C:/a.xlsx'], data: { n: 1 } });
+  assert.equal(ok.id, 'c1');
+  assert.equal(ok.status, 'success');
+  assert.deepEqual(ok.downloads, ['C:/a.xlsx']);
+  assert.equal(ok.data.n, 1);
+  const err = makeResult('c2', { ok: false, message: '실패' });
+  assert.equal(err.status, 'error');
+  assert.equal(makeResult('c3', { status: 'weird' }).status, 'success');
+  assert.equal(makeResult('c4', null).status, 'success');
+  assert.equal(backoffDelay(0), 3000);
+  assert.equal(backoffDelay(2), 7000);
+  assert.equal(backoffDelay(100), 20000);
+});
+
+test('검색 결과(트리 노드)도 같은 모양으로 변환', () => {
+  const list = flattenSearchResults([
+    { id: '10', title: '카카오 상담 백업', url: 'javascript:1()', dateAdded: 5 },
+    { id: '1', title: '폴더', children: [{ id: '11', title: '국민은행', url: 'https://kbstar.com' }] },
+  ]);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].bookmarklet, true);
+  assert.equal(list[1].title, '국민은행');
+});

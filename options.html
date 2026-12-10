@@ -117,6 +117,25 @@
                   </table>
                   <p id="steps-empty" class="empty">단계가 없습니다. [🎬 녹화하기]를 누르고 브라우저에서 평소처럼 클릭·입력하세요.</p>
                 </div>
+                <div class="step-add">
+                  <select id="add-step-type" title="단계 종류">
+                    <option value="click">클릭</option>
+                    <option value="fill">입력</option>
+                    <option value="goto">페이지 이동</option>
+                    <option value="run_bookmark">북마크 실행</option>
+                    <option value="wait">잠시 대기</option>
+                    <option value="waitFor">요소 기다리기</option>
+                  </select>
+                  <input id="add-step-title" list="bookmark-options" placeholder="북마크 이름(북마크 실행)" autocomplete="off" />
+                  <datalist id="bookmark-options"></datalist>
+                  <input id="add-step-target" placeholder="CSS 선택자 또는 주소" autocomplete="off" />
+                  <input id="add-step-value" placeholder="값 / 대기(ms)" autocomplete="off" />
+                  <button type="button" id="add-step-btn" class="btn tiny">+ 단계 추가</button>
+                </div>
+                <p class="help" style="margin-top:6px">
+                  <b>북마크 실행</b>: 이름을 넣으면 북마크를 찾아 실행합니다. 북마클릿이면 지금 로그인된 탭에서 그대로 실행하고,
+                  일반 주소면 그 페이지를 엽니다. 오른쪽 칸에 페이지 주소를 넣으면 그 탭에서 실행합니다(은행 세션 유지).
+                </p>
                 <p class="help" style="margin-top:8px">
                   iframe(은행 로그인 창) 안의 클릭도 기록됩니다. 은행 인증은 아래 <b>로그인 대기</b>를 켜 두면
                   직접 인증을 마칠 때까지 기다렸다가 이어서 실행합니다.
@@ -307,6 +326,30 @@
         </div>
         <button id="save-settings" class="btn btn-primary">설정 저장</button>
         <span id="settings-status" class="muted"></span>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>PC 프로그램 연결 (로컬 브리지)</h2></div>
+        <label class="check" style="margin-bottom:10px">
+          <input type="checkbox" id="s-bridge" /> WonyAutoRunner.exe 와 연결해 명령 받기
+        </label>
+        <div class="grid2">
+          <label class="field">
+            <span class="lbl">포트</span>
+            <input type="number" id="s-bridge-port" min="1024" max="65535" value="17891" />
+            <span class="help">PC 프로그램 설정의 포트와 같아야 합니다(기본 17891).</span>
+          </label>
+          <div class="field">
+            <span class="lbl">연결 상태</span>
+            <div id="bridge-status" class="muted">확인 중…</div>
+            <button type="button" id="bridge-check" class="btn tiny">연결 확인</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top:10px">
+          켜 두면 PC 프로그램이 보내는 <b>지금 브라우저에서 열기 · 북마크 실행 · 조회 단계 실행 · 로그인 대기</b> 명령을
+          이 브라우저가 받아 실행하고 결과(내려받은 엑셀 파일 포함)를 돌려줍니다. PC 프로그램이 꺼져 있으면 조용히 기다립니다.
+          이 주소는 내 PC 안(127.0.0.1)에서만 열립니다.
+        </p>
       </div>
 
       <div class="card">

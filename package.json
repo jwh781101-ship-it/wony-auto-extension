@@ -1,11 +1,11 @@
 {
   "name": "wony-auto-extension",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "예약한 시간에 현재 브라우저 세션 그대로 북마클릿·클릭 시나리오를 실행하는 크롬/엣지 확장프로그램",
   "scripts": {
-    "test": "node --test tests/",
+    "test": "node --test tests/*.test.mjs",
     "check": "node tests/syntax.mjs"
   },
   "license": "MIT"

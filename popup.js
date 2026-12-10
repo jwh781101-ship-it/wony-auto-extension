@@ -1,4 +1,5 @@
 import { describeSchedule, statusLabel } from './lib/model.js';
+import { flattenBookmarks, searchBookmarks } from './lib/bookmarks.js';
 
 const $ = (sel) => document.querySelector(sel);
 let state = null;
@@ -181,6 +182,51 @@ $('#stop-btn').addEventListener('click', async () => {
   await send({ type: 'wat:stopRun' });
   $('#running-line').textContent = '중지 요청을 보냈습니다…';
 });
+
+/* ------------------------------------------------------------------ 북마크 실행 */
+
+let bookmarks = [];
+
+async function loadBookmarks() {
+  try {
+    const tree = await chrome.bookmarks.getTree();
+    bookmarks = flattenBookmarks(tree);
+  } catch {
+    bookmarks = [];
+  }
+  const list = $('#bm-options');
+  list.innerHTML = '';
+  for (const bm of bookmarks.slice(0, 400)) {
+    const option = document.createElement('option');
+    option.value = bm.title || bm.url;
+    option.label = bm.bookmarklet ? '북마클릿 · ' + bm.title : bm.url;
+    list.append(option);
+  }
+}
+
+$('#reload-bookmarks').addEventListener('click', async () => {
+  await loadBookmarks();
+  $('#bm-status').textContent = `북마크 ${bookmarks.length}개를 불러왔습니다.`;
+});
+
+$('#bm-run').addEventListener('click', async () => {
+  const title = $('#bm-title').value.trim();
+  if (!title) {
+    $('#bm-status').textContent = '북마크 이름을 입력해 주세요.';
+    return;
+  }
+  const found = searchBookmarks(bookmarks, title, 1)[0];
+  $('#bm-status').textContent = `실행 중… ${found ? found.title : title}`;
+  const res = await send({ type: 'wat:runBookmarkNow', title });
+  if (res && res.ok) {
+    $('#bm-status').textContent = '✔ ' + (res.message || '실행했습니다');
+    setTimeout(() => window.close(), 1200);
+  } else {
+    $('#bm-status').textContent = '✘ ' + ((res && (res.error || res.message)) || '실행하지 못했습니다');
+  }
+});
+
+loadBookmarks();
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
