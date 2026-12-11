@@ -364,7 +364,64 @@ test('북마클릿 단계도 기존 앱 형식으로 내보내진다', () => {
   assert.equal(back.steps[0].title, '카카오 상담 백업');
 });
 
-/* ---------------------------------------------------------------- v2: 브리지 */
+/* ---------------------------------------------------------------- v2.0.2: 북마클릿 인코딩 */
+
+test('북마클릿 코드: 퍼센트 인코딩(%20 · %7B)을 풀어 실행 코드로 만든다', () => {
+  // 북마크 관리자·주소 붙여넣기로 저장된 형태
+  assert.equal(
+    bookmarkletCode('javascript:(()=>%7Bconst%20TARGET=1;window.__BM_OK=TARGET;%7D)()'),
+    '(()=>{const TARGET=1;window.__BM_OK=TARGET;})()',
+  );
+  assert.equal(
+    bookmarkletCode('javascript:void%20(function(){var%20a=1;alert(a)})()'),
+    'void (function(){var a=1;alert(a)})()',
+  );
+  // 한글: Chrome 은 북마크 주소에 넣을 때 항상 UTF-8 퍼센트 인코딩으로 저장한다
+  assert.equal(
+    bookmarkletCode("javascript:(()=>{const %EC%9D%B4%EB%A6%84='%ED%95%9C%EA%B8%80';alert(%EC%9D%B4%EB%A6%84)})()"),
+    "(()=>{const 이름='한글';alert(이름)})()",
+  );
+  // 디코딩 뒤에는 앞뒤 공백을 다시 정리한다
+  assert.equal(bookmarkletCode('javascript:%20%20alert(1)%20%20'), 'alert(1)');
+});
+
+test('북마클릿 코드: 퍼센트 기호·%20 리터럴을 훼손하지 않는다', () => {
+  // 홀로 있는 % ('100%') 는 그대로 두고 나머지 시퀀스만 푼다(전체 decodeURIComponent 였다면 URIError)
+  assert.equal(
+    bookmarkletCode("javascript:(()=>%7Bconst%20x='100%';window.__P=x;%7D)()"),
+    "(()=>{const x='100%';window.__P=x;})()",
+  );
+  // 이미 디코딩된 코드 안의 '%20' 문자열은 건드리지 않는다
+  const decoded = "(()=>{location.href='/q?a%20b'})()";
+  assert.equal(bookmarkletCode('javascript:' + decoded), decoded);
+  assert.equal(bookmarkletCode("javascript:alert('100%')"), "alert('100%')");
+  // 인코딩 흔적이 없으면 그대로
+  assert.equal(bookmarkletCode('javascript:alert(1)'), 'alert(1)');
+  assert.equal(bookmarkletCode('javascript:'), '');
+});
+
+/* ---------------------------------------------------------------- v2.0.2: 주입 결과 */
+
+import { evalFailure, firstInjectionError } from '../lib/inject.js';
+
+test('주입 결과: results 의 error 를 놓치지 않는다', () => {
+  assert.equal(firstInjectionError([{ frameId: 0, result: 42, error: null }]), '');
+  assert.equal(firstInjectionError([{ frameId: 0, error: { message: 'SyntaxError: Unexpected token' } }]), 'SyntaxError: Unexpected token');
+  assert.equal(firstInjectionError([{ frameId: 0 }, { frameId: 7, error: 'Cannot access chrome:// URL' }]), 'Cannot access chrome:// URL');
+  assert.equal(firstInjectionError(null), '');
+  assert.equal(firstInjectionError([]), '');
+});
+
+test('주입 결과: eval 실패(문법 오류·CSP) 구분', () => {
+  assert.equal(evalFailure([{ result: { ok: true } }]), null);
+  assert.equal(evalFailure([{ result: null }]), null);
+  const syntax = evalFailure([{ result: { ok: false, csp: false, message: 'Unexpected token %' } }]);
+  assert.equal(syntax.message, 'Unexpected token %');
+  assert.equal(syntax.csp, false);
+  const csp = evalFailure([{ result: { ok: false, csp: true, message: 'Refused to evaluate' } }]);
+  assert.equal(csp.csp, true);
+});
+
 
 test('브리지 설정 정규화: 기본값·포트 범위', () => {
   assert.deepEqual(normalizeBridge({}), { enabled: true, port: BRIDGE_DEFAULT_PORT });

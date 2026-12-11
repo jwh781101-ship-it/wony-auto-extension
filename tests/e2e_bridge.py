@@ -9,6 +9,12 @@
  5) 브리지 run_web_steps 명령(클릭·요소 기다리기)을 실행한다
  6) 브리지 wait_for_login 명령이 완료 요소를 보고 성공을 돌려준다
  7) 결과에 URL·다운로드 목록 필드가 실린다
+ 8) v2.0.2: 퍼센트 인코딩(%20 · %ED%95%9C)된 북마클릿이 실제로 실행된다
+ 9) v2.0.2: 문법 오류가 있는 북마클릿은 '완료'가 아니라 오류로 보고된다
+
+확장의 `Allow User Scripts` 토글을 프로필에 켜 두고 실행하므로,
+사용자 브라우저와 같은 userScripts(MAIN) 주입 경로까지 실제로 검사한다.
+(이 환경에서 토글을 켤 수 없으면 scripting(MAIN)+eval 경로로 자동 대체된다.)
 
 실행:
     python3 tests/e2e_bridge.py            # xvfb 없이 headless Chromium
@@ -229,6 +235,45 @@ def free_port(preferred: int = 0) -> int:
         return sock.getsockname()[1]
 
 
+def launch(pw, profile: str):
+    return pw.chromium.launch_persistent_context(
+        user_data_dir=profile,
+        channel="chromium",
+        headless=True,
+        accept_downloads=True,
+        args=[
+            f"--disable-extensions-except={EXTENSION}",
+            f"--load-extension={EXTENSION}",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ],
+    )
+
+
+def enable_user_scripts(profile: str, ext_id: str) -> bool:
+    """chrome://extensions 의 'Allow User Scripts' 토글을 프로필 기본값에 켜 둔다.
+
+    이 토글이 켜져 있어야 `chrome.userScripts` 가 보이고, 그때 확장은
+    사용자 브라우저와 같은 userScripts(MAIN) 주입 경로를 쓴다.
+    """
+    patched = False
+    for name in ("Preferences", "Secure Preferences"):
+        path = pathlib.Path(profile) / "Default" / name
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text() or "{}")
+        except ValueError:
+            continue
+        entry = data.setdefault("extensions", {}).setdefault("settings", {}).setdefault(ext_id, {})
+        entry["user_scripts_enabled"] = True
+        entry["user_scripts_allowed"] = True
+        data.setdefault("extensions", {}).setdefault("ui", {})["developer_mode"] = True
+        path.write_text(json.dumps(data))
+        patched = True
+    return patched
+
+
 def live_worker(ctx, timeout: float = 20.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -335,22 +380,22 @@ def main() -> int:
     print(f"fixture {base} · bridge 127.0.0.1:{bridge_port}")
 
     with sync_playwright() as pw:
-        ctx = pw.chromium.launch_persistent_context(
-            user_data_dir=tempfile.mkdtemp(prefix="wony-e2e-"),
-            channel="chromium",
-            headless=True,
-            accept_downloads=True,
-            args=[
-                f"--disable-extensions-except={EXTENSION}",
-                f"--load-extension={EXTENSION}",
-                "--no-first-run",
-                "--no-default-browser-check",
-            ],
-        )
+        profile = tempfile.mkdtemp(prefix="wony-e2e-profile-")
+        # 1단계: 확장 id 를 먼저 얻고, 'Allow User Scripts' 토글을 켜서 다시 띄운다.
+        boot = launch(pw, profile)
+        try:
+            boot_worker = live_worker(boot)
+            ext_id = boot_worker.evaluate("() => chrome.runtime.id")
+            print("extension", ext_id)
+            print("chrome", boot_worker.evaluate("() => navigator.userAgent"))
+        finally:
+            boot.close()
+        print("userScripts 토글:", "켜짐" if enable_user_scripts(profile, ext_id) else "기본값(끔)")
+
+        ctx = launch(pw, profile)
         try:
             worker = live_worker(ctx)
-            ext_id = worker.evaluate("() => chrome.runtime.id")
-            print("extension", ext_id)
+            print("extension", worker.evaluate("() => chrome.runtime.id"))
 
             def t_manifest():
                 manifest = worker.evaluate("() => chrome.runtime.getManifest()")
@@ -406,6 +451,134 @@ def main() -> int:
                 return result.get("message", "")
 
             check("팝업/메시지: 이름으로 북마클릿 지금 실행", t_run_bookmark_now)
+
+            def t_inject_method():
+                """실제 사용자 브라우저처럼 userScripts(MAIN) 경로를 쓰는지 확인한다."""
+                has_api = bool(worker.evaluate("() => Boolean(chrome.userScripts)"))
+                page.bring_to_front()
+                page.evaluate("() => { delete window.__BM_METHOD; }")
+                result = send_message(ctx, {"type": "wat:runBookmarkNow", "title": "E2E 테스트 북마크"})
+                assert result and result.get("ok"), result
+                method = (result.get("data") or {}).get("method")
+                expected = "userScripts(MAIN)" if has_api else "scripting(MAIN)"
+                assert method == expected, f"method={method} · userScripts={has_api}"
+                return method
+
+            check("주입 경로: userScripts(MAIN) 또는 scripting(MAIN)", t_inject_method)
+
+            def t_bookmarklet_percent_encoded():
+                """v2.0.2: %20·%7B 로 인코딩된 북마클릿이 실제로 실행된다(window.__BM_OK === 1)."""
+                code = "javascript:(()=>%7Bconst%20TARGET=1;window.__BM_OK=TARGET;%7D)()"
+                options.evaluate(
+                    """async (data) => {
+                        const existing = await chrome.bookmarks.search({title: data.title});
+                        for (const node of existing) { try { await chrome.bookmarks.remove(node.id); } catch (e) {} }
+                        const node = await chrome.bookmarks.create({ title: data.title, url: data.code });
+                        return node.url;
+                    }""",
+                    {"title": "E2E 인코딩 북마크", "code": code},
+                )
+                page.goto(page1_url)
+                page.evaluate("() => { delete window.__BM_OK; }")
+                result = send_message(ctx, {"type": "wat:runBookmarkNow", "title": "E2E 인코딩 북마크"})
+                assert result and result.get("ok"), result
+                value = page.evaluate("() => window.__BM_OK")
+                assert value == 1, f"window.__BM_OK={value!r} · {result}"
+                return "window.__BM_OK=1 · " + str((result.get("data") or {}).get("method"))
+
+            check("v2.0.2: %20/%7B 인코딩된 북마클릿 실제 실행", t_bookmarklet_percent_encoded)
+
+            def t_bookmarklet_korean():
+                """v2.0.2: Chrome 이 %ED%95%9C 으로 저장한 한글 북마클릿이 실행된다."""
+                code = "javascript:(()=>{const 이름='한글';window.__BM_KO=이름;})()"
+                stored = options.evaluate(
+                    """async (data) => {
+                        const existing = await chrome.bookmarks.search({title: data.title});
+                        for (const node of existing) { try { await chrome.bookmarks.remove(node.id); } catch (e) {} }
+                        const node = await chrome.bookmarks.create({ title: data.title, url: data.code });
+                        return node.url;
+                    }""",
+                    {"title": "E2E 한글 북마크", "code": code},
+                )
+                assert "%" in stored, f"Chrome 이 인코딩해 저장하지 않았습니다: {stored}"
+                page.goto(page1_url)
+                page.evaluate("() => { delete window.__BM_KO; }")
+                result = send_message(ctx, {"type": "wat:runBookmarkNow", "title": "E2E 한글 북마크"})
+                assert result and result.get("ok"), result
+                value = page.evaluate("() => window.__BM_KO")
+                assert value == "한글", f"window.__BM_KO={value!r} · {stored} · {result}"
+                return "window.__BM_KO=한글 · 저장된 주소 " + stored[stored.index("%") - 8 :][:28]
+
+            check("v2.0.2: 한글(%ED%95%9C) 북마클릿 실제 실행", t_bookmarklet_korean)
+
+            def t_bookmarklet_broken():
+                """v2.0.2: 문법 오류 북마클릿은 '완료'가 아니라 오류로 보고된다."""
+                code = "javascript:(()=>%7Bconst%20x%20=%20;window.__BM_BAD=x;%7D)()"
+                options.evaluate(
+                    """async (data) => {
+                        const existing = await chrome.bookmarks.search({title: data.title});
+                        for (const node of existing) { try { await chrome.bookmarks.remove(node.id); } catch (e) {} }
+                        await chrome.bookmarks.create({ title: data.title, url: data.code });
+                    }""",
+                    {"title": "E2E 깨진 북마크", "code": code},
+                )
+                page.goto(page1_url)
+                result = send_message(ctx, {"type": "wat:runBookmarkNow", "title": "E2E 깨진 북마크"})
+                assert result, "응답 없음"
+                assert result.get("status") == "error", result
+                assert result.get("ok") is False, result
+                ran = page.evaluate("() => window.__BM_BAD")
+                assert ran is None, f"깨진 코드가 실행됐습니다: {ran!r}"
+                return result.get("message", "")[:90]
+
+            check("v2.0.2: 문법 오류 북마클릿을 오류로 보고", t_bookmarklet_broken)
+
+            def t_bookmarklet_runtime_error():
+                """v2.0.2: 실행 중 예외를 내는 북마클릿은 '경고'로 이유와 함께 남는다."""
+                code = "javascript:(()=>{window.__BM_THROW=1;throw new Error('북마클릿 오류 테스트');})()"
+                options.evaluate(
+                    """async (data) => {
+                        const existing = await chrome.bookmarks.search({title: data.title});
+                        for (const node of existing) { try { await chrome.bookmarks.remove(node.id); } catch (e) {} }
+                        await chrome.bookmarks.create({ title: data.title, url: data.code });
+                    }""",
+                    {"title": "E2E 오류 북마크", "code": code},
+                )
+                page.goto(page1_url)
+                page.evaluate("() => { delete window.__BM_THROW; }")
+                result = send_message(ctx, {"type": "wat:runBookmarkNow", "title": "E2E 오류 북마크"})
+                assert result, "응답 없음"
+                assert result.get("status") == "warning", result
+                assert "북마클릿 오류 테스트" in str(result.get("message")), result
+                assert page.evaluate("() => window.__BM_THROW") == 1, "예외 전 코드는 실행되어야 합니다"
+                return result.get("message", "")[:90]
+
+            check("v2.0.2: 실행 중 예외를 경고로 보고", t_bookmarklet_runtime_error)
+
+            def t_bookmarklet_document_write():
+                """v2.0.2: 문서를 새로 그리는 북마클릿도 '오류'로 오판하지 않는다."""
+                code = (
+                    "javascript:(()=>{document.open();"
+                    "document.write('<h1 id=\"written\">written</h1>');"
+                    "document.close();})()"
+                )
+                options.evaluate(
+                    """async (data) => {
+                        const existing = await chrome.bookmarks.search({title: data.title});
+                        for (const node of existing) { try { await chrome.bookmarks.remove(node.id); } catch (e) {} }
+                        await chrome.bookmarks.create({ title: data.title, url: data.code });
+                    }""",
+                    {"title": "E2E 문서 교체 북마크", "code": code},
+                )
+                page.goto(page1_url)
+                result = send_message(ctx, {"type": "wat:runBookmarkNow", "title": "E2E 문서 교체 북마크"})
+                assert result, "응답 없음"
+                assert result.get("status") == "success", result
+                text = wait_json(page, "#written")
+                assert text == "written", text
+                return result.get("message", "")
+
+            check("v2.0.2: document.write 북마클릿을 성공으로 처리", t_bookmarklet_document_write)
 
             def t_task_step():
                 task = {

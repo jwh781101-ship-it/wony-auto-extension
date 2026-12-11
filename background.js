@@ -27,6 +27,7 @@ import {
   searchBookmarks,
 } from './lib/bookmarks.js';
 import { bridgeBase, makeResult, normalizeBridge, validateCommand } from './lib/bridge.js';
+import { evalFailure, firstInjectionError } from './lib/inject.js';
 
 const TICK_ALARM = 'wat:tick';
 const BRIDGE_ALARM = 'wat:bridge';
@@ -110,6 +111,12 @@ function safeName(name) {
   return String(name || '작업').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 40) || '작업';
 }
 
+/** 로그·오류 메시지에 넣을 코드 앞부분. */
+function clip(text, limit = 160) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s.length > limit ? s.slice(0, limit) + '…' : s;
+}
+
 /* ------------------------------------------------------------------ 페이지 주입 코드
  * executeScript({func}) 는 함수를 문자열로 직렬화해 주입하므로,
  * 아래 함수들은 바깥 변수를 참조하면 안 된다(모두 args 로 받는다).
@@ -126,6 +133,9 @@ function pagePrelude() {
       S0.seq = 0;
       S0.alerts = [];
       S0.jsonp = [];
+      S0.errors = [];
+      S0.bmRuns = 0;
+      S0.bmError = '';
       S0.startedAt = Date.now();
       W._AUTO_RUNNER_DONE = false;
       try {
@@ -142,6 +152,9 @@ function pagePrelude() {
       logs: [],
       alerts: [],
       jsonp: [],
+      errors: [],
+      bmRuns: 0,
+      bmError: '',
       startedAt: Date.now(),
     });
     const fmt = (v) => {
@@ -197,6 +210,30 @@ function pagePrelude() {
       /* noop */
     }
     if (W._AUTO_RUNNER_DONE === undefined) W._AUTO_RUNNER_DONE = false;
+    // 잡히지 않은 예외(북마클릿이 비동기로 던진 오류 등)를 모아 둔다. 한 번만 등록한다.
+    try {
+      if (!W.__WONY_ERR_HOOK__) {
+        W.__WONY_ERR_HOOK__ = true;
+        W.addEventListener(
+          'error',
+          (e) => {
+            try {
+              const S2 = W.__WONY__;
+              if (!S2) return;
+              const msg = String((e && (e.message || (e.error && e.error.message))) || '알 수 없는 오류');
+              S2.errors.push('[페이지 오류] ' + msg.slice(0, 300));
+              if (S2.errors.length > 50) S2.errors.shift();
+              if (S2.push) S2.push('error', '[페이지 오류] ' + msg);
+            } catch {
+              /* noop */
+            }
+          },
+          true,
+        );
+      }
+    } catch {
+      /* noop */
+    }
     // 동적으로 붙는 <script src> 를 기록해 둔다(로딩 실패 진단용).
     try {
       const origAppend = Element.prototype.appendChild;
@@ -256,8 +293,35 @@ function probeRunner() {
   out.logs = (S.logs || []).slice(-30).map((l) => ({ i: l.i, text: l.text, kind: l.kind }));
   out.alerts = (S.alerts || []).slice(-5);
   out.jsonp = (S.jsonp || []).slice(-5);
+  out.errors = (S.errors || []).slice(-10).map((x) => String(x));
+  out.bmRuns = Number(S.bmRuns || 0);
+  out.bmError = String(S.bmError || '');
   out.hasWony = Boolean(W.__WONY__);
   return out;
+}
+
+/**
+ * 북마클릿 코드를 주입용 소스로 감싼다.
+ * - `try { … } catch` 로 실행 중 예외를 로그·`bmError` 에 남긴다.
+ * - 맨 끝에서 `bmRuns` 를 올린다. 코드에 문법 오류가 있으면 컴파일에 실패해
+ *   try/catch 도 이 표식도 실행되지 않으므로, "아무 일 없이 성공"을 구분할 수 있다.
+ */
+function bookmarkletSource(code) {
+  return [
+    '(' + pagePrelude.toString() + ')();',
+    'try {',
+    code,
+    '} catch (__wonyErr) {',
+    '  (function (e) {',
+    '    try {',
+    '      var S = window.__WONY__;',
+    '      var m = String((e && e.message) || e);',
+    '      if (S) { S.bmError = m.slice(0, 300); S.push("error", "[북마클릿 오류] " + m); }',
+    '    } catch (_) {}',
+    '  })(__wonyErr);',
+    '}',
+    '(function () { try { var S = window.__WONY__; if (S) S.bmRuns = (S.bmRuns || 0) + 1; } catch (_) {} })();',
+  ].join('\n');
 }
 
 /** 로그인 배너 표시(+ ‘로그인 완료’ 버튼). */
@@ -540,57 +604,139 @@ function worldToUserScript(world) {
  * 문자열 코드를 탭에 주입한다.
  * 1) userScripts(있으면) — 코드 문자열을 브라우저가 직접 컴파일하므로 CSP 영향 없음
  * 2) scripting.executeScript(MAIN) + eval — 페이지 CSP 가 eval 을 막으면 실패
- * 성공하면 {world, method} 를 돌려준다.
+ * 성공하면 {ok:true, world, method} 를, 코드가 실행되지 않았으면 {ok:false, …, error} 를 돌려준다.
+ * 어느 경로로도 주입 자체가 안 되면 오류를 던진다.
  */
 async function injectCode(tabId, code) {
   const errors = [];
+  const reason = (e) => String((e && e.message) || e);
+
   if (await userScriptsReady()) {
+    let results = null;
     try {
-      await chrome.userScripts.execute({
+      results = await chrome.userScripts.execute({
         target: { tabId },
         world: 'MAIN',
         js: [{ code }],
       });
-      return { world: 'main', method: 'userScripts(MAIN)' };
     } catch (e) {
-      errors.push('userScripts: ' + ((e && e.message) || e));
+      errors.push('userScripts(MAIN): ' + reason(e));
+    }
+    if (results) {
+      // 실행 중 오류가 결과에 실려 오면 다른 세계에서 또 실행하지 않는다
+      // (다운로드처럼 되돌릴 수 없는 동작이 두 번 일어날 수 있다).
+      const reported = firstInjectionError(results);
+      if (reported) return { ok: false, world: 'main', method: 'userScripts(MAIN)', error: reported };
+      return { ok: true, world: 'main', method: 'userScripts(MAIN)' };
     }
   }
+
+  let evaluated = null;
   try {
-    const results = await chrome.scripting.executeScript({
+    evaluated = await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
       func: evalRunner,
       args: [code],
     });
-    const first = (results || [])[0];
-    const value = first && first.result;
-    if (value && value.ok === false) {
-      if (value.csp) throw new Error('CSP_EVAL: ' + value.message);
-      return { world: 'main', method: 'scripting(MAIN)', warning: value.message };
-    }
-    return { world: 'main', method: 'scripting(MAIN)' };
   } catch (e) {
-    errors.push('scripting(MAIN): ' + ((e && e.message) || e));
+    errors.push('scripting(MAIN): ' + reason(e));
   }
+  if (evaluated) {
+    const failure = evalFailure(evaluated);
+    if (failure && !failure.csp) {
+      // 문법 오류·실행 중 예외: 원인 메시지를 그대로 전한다.
+      return { ok: false, world: 'main', method: 'scripting(MAIN)', error: failure.message };
+    }
+    if (!failure) return { ok: true, world: 'main', method: 'scripting(MAIN)' };
+    errors.push('scripting(MAIN): CSP_EVAL: ' + failure.message);
+  }
+
   // 마지막 시도: USER_SCRIPT 세계(페이지 전역은 못 쓰지만 CSP 는 자유롭다)
   if (await userScriptsReady()) {
+    let results = null;
     try {
       await chrome.userScripts.configureWorld({ worldId: 'wony', csp: "script-src 'self' 'unsafe-eval'" }).catch(() => {});
-      await chrome.userScripts.execute({
+      results = await chrome.userScripts.execute({
         target: { tabId },
         world: 'USER_SCRIPT',
         js: [{ code }],
       });
-      return { world: 'user', method: 'userScripts(USER_SCRIPT)' };
     } catch (e) {
-      errors.push('userScripts(USER_SCRIPT): ' + ((e && e.message) || e));
+      errors.push('userScripts(USER_SCRIPT): ' + reason(e));
+    }
+    if (results) {
+      const reported = firstInjectionError(results);
+      if (reported) return { ok: false, world: 'user', method: 'userScripts(USER_SCRIPT)', error: reported };
+      return { ok: true, world: 'user', method: 'userScripts(USER_SCRIPT)' };
     }
   }
   throw new Error(
     '스크립트를 넣지 못했습니다(페이지 보안 정책 CSP) — ' + errors.join(' / ') +
       ' → 확장 세부정보에서 “Allow User Scripts”를 켜면 해결됩니다.',
   );
+}
+
+/** 실행 표식을 0 으로 되돌린다(같은 탭에서 다시 실행할 때 이전 값이 남지 않도록). */
+function resetRunMarker() {
+  const W = window;
+  try {
+    if (W.__WONY__) {
+      W.__WONY__.bmRuns = 0;
+      W.__WONY__.bmError = '';
+      W.__WONY__.errors = [];
+    }
+  } catch {
+    /* noop */
+  }
+  return true;
+}
+
+/** 실행 전후 페이지 상태 비교용 지문(주소·준비 상태·DOM 길이). */
+function pagePrint() {
+  try {
+    return {
+      url: location.href,
+      ready: document.readyState,
+      len: document.documentElement ? document.documentElement.innerHTML.length : -1,
+    };
+  } catch {
+    return { url: location.href, ready: '', len: -1 };
+  }
+}
+
+/**
+ * 북마클릿이 실제로 실행됐는지 확인한다.
+ * 1) 마지막에 남기는 실행 표식(`bmRuns`)
+ * 2) 주소 이동 (실행 직후 페이지가 넘어가면 표식을 읽을 수 없다)
+ * 3) 문서 재작성(document.write)·리다이렉트로 페이지가 새로 그려진 경우
+ * 어느 것도 아니면 "코드가 실행되지 않았다"로 본다(문법 오류 등).
+ */
+async function verifyBookmarklet(tabId, world, before, beforePrint) {
+  let state = null;
+  for (let i = 0; i < 3 && !(state && Number(state.bmRuns) > 0); i += 1) {
+    if (i) await sleep(250);
+    state = await readState(tabId, world).catch(() => null);
+  }
+  if (state && Number(state.bmRuns) > 0) return { ok: true, state };
+
+  const now = await chrome.tabs.get(tabId).catch(() => null);
+  const beforeUrl = (before && before.url) || '';
+  const nowUrl = (now && now.url) || '';
+  if (nowUrl && beforeUrl && nowUrl !== beforeUrl) return { ok: true, navigated: true, state };
+
+  const afterPrint = await chrome.scripting
+    .executeScript({ target: { tabId }, world: 'MAIN', func: pagePrint })
+    .then((r) => (r && r[0] && r[0].result) || null)
+    .catch(() => null);
+  if (
+    beforePrint &&
+    afterPrint &&
+    (afterPrint.len !== beforePrint.len || afterPrint.ready !== beforePrint.ready || afterPrint.url !== beforePrint.url)
+  ) {
+    return { ok: true, rebuilt: true, state };
+  }
+  return { ok: false, state };
 }
 
 async function readState(tabId, world = 'main') {
@@ -766,8 +912,9 @@ async function runScriptMode(task, tabId, log) {
   const code = String(task.script || '').trim();
   if (!code) throw new Error('실행할 스크립트가 비어 있습니다');
   const src = '(' + pagePrelude.toString() + ')();\n;' + code;
-  let injected = await injectCode(tabId, src);
-  log(`스크립트 주입 완료 (${injected.method})`);
+  const injected = await injectCode(tabId, src);
+  if (injected.ok) log(`스크립트 주입 완료 (${injected.method})`);
+  else log(`스크립트가 실행되지 않았습니다 (${injected.method}): ${injected.error} — 페이지의 완료 신호를 계속 확인합니다`);
 
   const deadline = Date.now() + Math.max(10, task.timeoutSeconds) * 1000;
   let seenSeq = 0;
@@ -1331,15 +1478,49 @@ async function runBookmark({ title, id, url, waitDoneMs = 0, taskName = '' } = {
   if (!tabId) throw new Error('북마클릿을 실행할 페이지 탭이 없습니다. 작업에 페이지 주소를 넣어 주세요.');
 
   const before = await chrome.tabs.get(tabId).catch(() => null);
-  const src = '(' + pagePrelude.toString() + ')();\n;' + bookmarkletCode(bookmark.url);
-  const injected = await injectCode(tabId, src);
+  const beforePrint = await chrome.scripting
+    .executeScript({ target: { tabId }, world: 'MAIN', func: pagePrint })
+    .then((r) => (r && r[0] && r[0].result) || null)
+    .catch(() => null);
+  await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: resetRunMarker }).catch(() => {});
+  const code = bookmarkletCode(bookmark.url);
+  if (!code) throw new Error('북마클릿 코드가 비어 있습니다: ' + bookmark.title);
+  const injected = await injectCode(tabId, bookmarkletSource(code));
+  if (!injected.ok) {
+    const cause = injected.error || '알 수 없는 이유';
+    log('북마클릿이 실행되지 않았습니다: ' + cause);
+    return {
+      status: 'error',
+      message: '북마클릿이 실행되지 않았습니다(' + cause + ') — 코드: ' + clip(code),
+      url: (before && before.url) || '',
+      data: { method: injected.method, bookmarkId: bookmark.id, decode: /%[0-9A-Fa-f]{2}/.test(bookmark.url) },
+    };
+  }
   log(`북마클릿을 실행했습니다 (${injected.method})`);
+
+  // 주입만으로는 문법 오류를 알 수 없으므로(컴파일 실패는 오류도 남기지 않는다) 실행 표식을 확인한다.
+  const check = await verifyBookmarklet(tabId, injected.world, before, beforePrint);
+  const runError = String((check.state && check.state.bmError) || '');
+  const pageErrors = (check.state && check.state.errors) || [];
+  for (const line of pageErrors.slice(-3)) log('⚠ ' + line);
+  if (!check.ok) {
+    log('북마클릿 코드가 실행되지 않았습니다(문법 오류 가능)');
+    return {
+      status: 'error',
+      message: '북마클릿이 실행되지 않았습니다 — 코드에 문법 오류가 있는지 확인해 주세요: ' + clip(code),
+      url: (before && before.url) || '',
+      data: { method: injected.method, bookmarkId: bookmark.id, reason: 'not-run' },
+    };
+  }
+  if (check.navigated) log('실행 직후 페이지가 이동해 결과 표식은 확인하지 못했습니다');
+  if (check.rebuilt) log('북마클릿이 페이지를 새로 그려 결과 표식은 확인하지 못했습니다');
+  if (runError) log('⚠ 북마클릿이 오류를 내며 중단했습니다: ' + runError);
 
   const waitMs = Math.max(0, Number(waitDoneMs) || 0);
   if (!waitMs) {
     return {
-      status: 'success',
-      message: '북마클릿을 실행했습니다: ' + bookmark.title,
+      status: runError ? 'warning' : 'success',
+      message: (runError ? '북마클릿 실행 중 오류: ' + runError : '북마클릿을 실행했습니다') + ': ' + bookmark.title,
       url: (before && before.url) || '',
       data: { method: injected.method, bookmarkId: bookmark.id },
     };
@@ -1355,7 +1536,9 @@ async function runBookmark({ title, id, url, waitDoneMs = 0, taskName = '' } = {
   }
   return {
     status: 'warning',
-    message: '북마클릿을 실행했지만 완료 신호를 확인하지 못했습니다. 화면을 확인해 주세요.',
+    message:
+      '북마클릿을 실행했지만 완료 신호를 확인하지 못했습니다. 화면을 확인해 주세요.' +
+      (runError ? ' (실행 중 오류: ' + runError + ')' : ''),
     url: (state && state.url) || '',
     data: { method: injected.method, bookmarkId: bookmark.id },
   };
