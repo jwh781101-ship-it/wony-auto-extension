@@ -2,7 +2,7 @@
 """WonyAutoExtension v2 실제 Chromium E2E 테스트.
 
 검사 항목
- 1) 확장이 크롬에 로드되고 v2.0.0·bookmarks/offscreen 권한을 갖는다
+ 1) 확장이 크롬에 로드되고 v2.0.x·bookmarks/offscreen 권한을 갖는다
  2) 북마크(북마클릿)를 이름으로 찾아 현재 탭에서 실행한다 (작업 단계 run_bookmark)
  3) PC 브리지(127.0.0.1)가 보낸 open_url_current_browser 명령을 현재 창에서 실행한다
  4) 브리지 run_bookmark 명령을 지금 보고 있는 탭에서 실행한다
@@ -354,12 +354,12 @@ def main() -> int:
 
             def t_manifest():
                 manifest = worker.evaluate("() => chrome.runtime.getManifest()")
-                assert manifest["version"] == "2.0.0", manifest["version"]
+                assert tuple(int(x) for x in manifest["version"].split(".")) >= (2, 0, 0), manifest["version"]
                 assert "bookmarks" in manifest["permissions"], manifest["permissions"]
                 assert "offscreen" in manifest["permissions"]
                 return f"v{manifest['version']} · 권한 {len(manifest['permissions'])}개"
 
-            check("매니페스트 v2.0.0 · bookmarks/offscreen 권한", t_manifest)
+            check("매니페스트 v2.0.x · bookmarks/offscreen 권한", t_manifest)
 
             options = ctx.new_page()
             options.goto(f"chrome-extension://{ext_id}/options.html")

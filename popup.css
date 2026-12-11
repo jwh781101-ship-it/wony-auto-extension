@@ -133,6 +133,9 @@ body.popup {
 .bookmark-row input {
   flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid #d1d5db;
   border-radius: 8px; font: inherit; font-size: 13px;
+  background: #ffffff; color: #0f172a;
 }
+.bookmark-row input::placeholder { color: #94a3b8; opacity: 1; }
+.bookmark-row input:focus { border-color: var(--primary); outline: 2px solid #bfdbfe; outline-offset: 0; }
 .bookmark-hint { margin: 6px 0 0; font-size: 11.5px; }
 .bookmark-status { margin-top: 4px; font-size: 12px; min-height: 16px; }

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WonyAutoExtension · 워니 오토",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "예약한 시간에 지금 쓰는 브라우저 그대로 북마크·클릭 시나리오를 실행하고, PC 프로그램(WonyAutoRunner)과 연결해 은행 조회·엑셀 저장까지 자동화합니다.",
   "minimum_chrome_version": "120",
   "permissions": [
